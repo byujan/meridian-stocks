@@ -14,9 +14,11 @@ def verify(llm: LLM, memo: Memo, evidence: EvidenceStore, *, model: str, trace: 
     if not memo.claims:
         return {"verdicts": [], "faithfulness": 0.0, "unsupported_rate": 1.0, "low_reliability": True}
 
+    cited_by_claim = [[evidence.get(eid) for eid in c.evidence_ids if evidence.has(eid)] for c in memo.claims]
+
     blocks = []
     for i, claim in enumerate(memo.claims):
-        cited = [evidence.get(eid) for eid in claim.evidence_ids if evidence.has(eid)]
+        cited = cited_by_claim[i]
         ev_text = "\n".join(f"  [{e.id}] {e.content[:1500]}" for e in cited) or "  (no evidence cited)"
         blocks.append(f"Claim {i}: {claim.text}\nEvidence:\n{ev_text}")
 
@@ -27,7 +29,7 @@ def verify(llm: LLM, memo: Memo, evidence: EvidenceStore, *, model: str, trace: 
     verdicts = []
     for i, claim in enumerate(memo.claims):
         v = by_index.get(i)
-        if not claim.evidence_ids:
+        if not cited_by_claim[i]:
             verdict, reason = "unsupported", "No evidence cited."
         elif v is None:
             verdict, reason = "unsupported", "No verdict returned by verifier."

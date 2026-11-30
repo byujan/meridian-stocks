@@ -51,3 +51,11 @@ def test_all_supported_is_reliable():
 def test_no_claims_is_low_reliability():
     out = verify(FakeLLM({}), _memo([]), _evidence(), model="strong", trace=Trace(), threshold=0.30)
     assert out == {"verdicts": [], "faithfulness": 0.0, "unsupported_rate": 1.0, "low_reliability": True}
+
+
+def test_hallucinated_evidence_ids_are_unsupported():
+    llm = FakeLLM({"Verification": lambda u: Verification(verdicts=[ClaimVerdict(index=0, verdict="supported", reason="lenient")])})
+    out = verify(llm, _memo([Claim(text="x", evidence_ids=["bogus:1"])]), _evidence(),
+                 model="strong", trace=Trace(), threshold=0.30)
+    assert out["verdicts"][0]["verdict"] == "unsupported"
+    assert out["verdicts"][0]["reason"] == "No evidence cited."
