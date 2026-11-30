@@ -15,3 +15,4 @@ eval/data/
 .DS_Store
 # superpowers working files
 .superpowers/
+.claude/
