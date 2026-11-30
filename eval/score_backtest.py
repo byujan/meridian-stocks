@@ -15,11 +15,30 @@ from common import RESULTS_DIR, RUNS_PATH, forward_returns, read_jsonl  # noqa: 
 RNG = np.random.default_rng(42)
 
 
-def bootstrap_ci(values: np.ndarray, stat=np.mean, n: int = 2000) -> tuple[float, float]:
-    if len(values) < 2:
+def cluster_bootstrap_ci(df: pd.DataFrame, stat_fn, n: int = 2000) -> tuple[float, float]:
+    """95% CI from resampling as_of dates (clusters) with replacement and pooling the drawn dates' rows.
+
+    The four as-of dates share market regimes and 1m/3m windows overlap, so rows are not independent draws.
+    """
+    clusters = [g for _, g in df.groupby("as_of")]
+    if len(clusters) < 2:
         return (float("nan"), float("nan"))
-    stats = [stat(RNG.choice(values, len(values))) for _ in range(n)]
+    stats = []
+    for _ in range(n):
+        pick = RNG.choice(len(clusters), len(clusters))
+        s = stat_fn(pd.concat([clusters[i] for i in pick], ignore_index=True))
+        if not np.isnan(s):
+            stats.append(s)
+    if not stats:
+        return (float("nan"), float("nan"))
     return float(np.percentile(stats, 2.5)), float(np.percentile(stats, 97.5))
+
+
+def spread(sample: pd.DataFrame, col: str, exc: str) -> float:
+    """Mean excess return of Bullish calls minus Bearish calls."""
+    bull = sample.loc[sample[col] == "Bullish", exc].dropna()
+    bear = sample.loc[sample[col] == "Bearish", exc].dropna()
+    return bull.mean() - bear.mean() if len(bull) and len(bear) else float("nan")
 
 
 def hits(stances: pd.Series, excess: pd.Series) -> pd.Series:
@@ -32,6 +51,9 @@ def hits(stances: pd.Series, excess: pd.Series) -> pd.Series:
 
 def main():
     runs = pd.DataFrame([r for r in read_jsonl(RUNS_PATH) if not r.get("error")])
+    if runs.empty:
+        print("No successful runs to score.")
+        return
     runs = runs.drop_duplicates(["ticker", "as_of"], keep="last").reset_index(drop=True)
 
     spy = {d: forward_returns("SPY", d) for d in runs["as_of"].unique()}
@@ -49,20 +71,33 @@ def main():
     runs["leak_flag"] = False
     if leak.exists():
         flags = pd.read_csv(leak)[["ticker", "as_of", "leak_flag"]]
+        flags = flags.drop_duplicates(["ticker", "as_of"], keep="last")  # resumed probes can repeat a pair
+        flags["leak_flag"] = flags["leak_flag"].map(lambda v: str(v).strip().lower() == "true")
         runs = runs.drop(columns="leak_flag").merge(flags, on=["ticker", "as_of"], how="left")
-        runs["leak_flag"] = runs["leak_flag"].fillna(False).astype(bool)
+        runs["leak_flag"] = runs["leak_flag"].eq(True)  # missing or error rows count as not flagged
     runs.to_csv(RESULTS_DIR / "backtest_rows.csv", index=False)
 
     systems = {"Agent (ours)": "stance", "Always Bullish": "stance_always_bull",
                "Momentum rule": "stance_momentum", "Sentiment-only rule": "stance_sentiment"}
+    # Every system is scored on the same rows within each subset. The agent-directional subset removes
+    # the agent's Neutral abstentions, so baseline gaps cannot come from abstention selection.
+    subsets = [
+        ("all", runs),
+        ("excluding leak-flagged", runs[~runs["leak_flag"]]),
+        ("agent-directional rows", runs[runs["stance"].isin(["Bullish", "Bearish"])]),
+    ]
     metrics = []
-    for subset_name, df in [("all", runs), ("excluding leak-flagged", runs[~runs["leak_flag"]])]:
+    for subset_name, df in subsets:
         for h in ("1m", "3m"):
+            exc = f"excess_{h}"
             for name, col in systems.items():
-                hit = hits(df[col], df[f"excess_{h}"]).dropna()
-                bull = df.loc[df[col] == "Bullish", f"excess_{h}"].dropna()
-                bear = df.loc[df[col] == "Bearish", f"excess_{h}"].dropna()
-                lo, hi = bootstrap_ci(hit.to_numpy())
+                sub = df[["as_of", col, exc]].copy()
+                sub["hit"] = hits(sub[col], sub[exc])
+                hit = sub["hit"].dropna()
+                bull = sub.loc[sub[col] == "Bullish", exc].dropna()
+                bear = sub.loc[sub[col] == "Bearish", exc].dropna()
+                lo, hi = cluster_bootstrap_ci(sub, lambda s: s["hit"].dropna().mean())
+                slo, shi = cluster_bootstrap_ci(sub, lambda s: spread(s, col, exc))
                 metrics.append({
                     "subset": subset_name, "horizon": h, "system": name, "n_calls": len(hit),
                     "coverage": round(len(hit) / max(len(df), 1), 3),
@@ -70,14 +105,15 @@ def main():
                     "mean_excess_bullish": round(bull.mean(), 4) if len(bull) else None,
                     "mean_excess_bearish": round(bear.mean(), 4) if len(bear) else None,
                     "bull_minus_bear": round(bull.mean() - bear.mean(), 4) if len(bull) and len(bear) else None,
+                    "spread_ci_low": round(slo, 4), "spread_ci_high": round(shi, 4),
                 })
     m = pd.DataFrame(metrics)
     m.to_csv(RESULTS_DIR / "backtest_metrics.csv", index=False)
     print(m.to_string())
 
     main_view = m[(m["subset"] == "all")].pivot(index="system", columns="horizon", values="hit_rate")
-    ax = main_view.plot.bar(rot=0, ylim=(0, 1), figsize=(8, 4), title="Directional hit rate vs SPY (Neutral excluded)")
-    ax.axhline(0.5, color="grey", linestyle="--")
+    ax = main_view.plot.bar(rot=0, ylim=(0, 1), figsize=(8, 4),
+                            title="Directional hit rate vs SPY (Neutral excluded; compare to Always Bullish)")
     ax.figure.tight_layout()
     ax.figure.savefig(RESULTS_DIR / "backtest_hit_rates.png", dpi=150)
 

@@ -26,15 +26,18 @@ def main():
     llm = ParleyLLM()
     for n, (ticker, as_of) in enumerate(todo, 1):
         row = {"ticker": ticker, "as_of": as_of, "strategy_id": a.strategy, "error": None}
-        for ev in run_research(ticker, a.strategy, as_of, llm=llm):
-            if ev["type"] == "memo":
-                r = ev["record"]
-                row.update(memo_id=ev["memo_id"], stance=r["stance"], confidence=r["confidence"],
-                           faithfulness=r["faithfulness"], low_reliability=r["low_reliability"],
-                           sentiment_mean=r["sentiment"]["mean"], cost_usd=r["trace"]["totals"]["cost_usd"],
-                           duration_s=r["duration_s"])
-            elif ev["type"] == "error":
-                row["error"] = ev["message"]
+        try:
+            for ev in run_research(ticker, a.strategy, as_of, llm=llm):
+                if ev["type"] == "memo":
+                    r = ev["record"]
+                    row.update(memo_id=ev["memo_id"], stance=r["stance"], confidence=r["confidence"],
+                               faithfulness=r["faithfulness"], low_reliability=r["low_reliability"],
+                               sentiment_mean=r["sentiment"]["mean"], cost_usd=r["trace"]["totals"]["cost_usd"],
+                               duration_s=r["duration_s"])
+                elif ev["type"] == "error":
+                    row["error"] = ev["message"]
+        except Exception as e:  # keep the run going; the failure is recorded as a row
+            row["error"] = f"{type(e).__name__}: {e}"
         append_jsonl(RUNS_PATH, row)
         print(f"[{n}/{len(todo)}] {ticker} {as_of}: {row.get('stance') or row['error']}")
 
