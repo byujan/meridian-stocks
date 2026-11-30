@@ -73,10 +73,19 @@ def test_agent_loop_enforces_tool_budget():
     assert calls == [{"q": "a"}] and seen == ["lookup"]
     assert client.requests[0]["tool_choice"] == {"type": "any"}
     assert client.requests[1]["tool_choice"] == {"type": "tool", "name": "submit_memo"}
-    assert [t["name"] for t in client.requests[1]["tools"]] == ["submit_memo"]
+    assert [t["name"] for t in client.requests[1]["tools"]] == ["lookup", "submit_memo"]
     budget_msg = client.requests[2]["messages"][-1]["content"][0]["content"]
     assert "budget" in budget_msg.lower()
     assert trace.totals()["tool_calls"] == 1
+
+
+def test_agent_loop_coerces_none_tool_output_to_string():
+    nothing = ToolSpec("nothing", "returns None", {"type": "object", "properties": {}}, lambda a: None)
+    client = FakeClient([response(tool_use("nothing", {}, id="n1")), response(tool_use("submit_memo", {"value": 2}))])
+    out = ParleyLLM(client=client).agent_loop(step="lead", model="m", system="", user="u", tools=[nothing],
+                                               final_schema=Answer, max_tool_calls=3, trace=Trace())
+    assert out.value == 2
+    assert client.requests[1]["messages"][-1]["content"][0]["content"] == "None"
 
 
 def test_agent_loop_reports_tool_errors_to_model():

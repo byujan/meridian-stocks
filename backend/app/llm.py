@@ -117,7 +117,7 @@ class ParleyLLM:
             can_use_tools = used < max_tool_calls
             resp = self._create(
                 step, trace, model=model, system=system, max_tokens=max_tokens, messages=messages,
-                tools=[*defs, submit] if can_use_tools else [submit],
+                tools=[*defs, submit],
                 tool_choice={"type": "any"} if can_use_tools else {"type": "tool", "name": "submit_memo"},
             )
             uses = [b for b in resp.content if b.type == "tool_use"]
@@ -144,7 +144,7 @@ class ParleyLLM:
                         used += 1
                         args = dict(b.input)
                         try:
-                            out = by_name[b.name].fn(args)
+                            out = str(by_name[b.name].fn(args))
                         except Exception as exc:  # report to the model, keep going
                             out = f"Tool error: {type(exc).__name__}: {exc}"
                         trace.tool_calls.append({"step": step, "tool": b.name, "input": args, "output_chars": len(out)})
