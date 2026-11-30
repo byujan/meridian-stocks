@@ -10,6 +10,7 @@ TICKERS_URL = "https://www.sec.gov/files/company_tickers.json"
 FACTS_URL = "https://data.sec.gov/api/xbrl/companyfacts/CIK{cik:010d}.json"
 SUBMISSIONS_URL = "https://data.sec.gov/submissions/CIK{cik:010d}.json"
 ARCHIVE_URL = "https://www.sec.gov/Archives/edgar/data/{cik}/{acc}/{doc}"
+SEC_ARCHIVE_PREFIX = "https://www.sec.gov/Archives/"
 
 # metric -> candidate (us-gaap concept, unit) in preference order. Companies switch concepts over time.
 CONCEPTS: dict[str, list[tuple[str, str]]] = {
@@ -143,10 +144,18 @@ def list_filings(ticker: str, as_of: str, forms: tuple = ("10-K", "10-Q", "8-K")
 
 @cached("filing_text")
 def get_filing_text(url: str, section: str | None = None, max_chars: int = 15000) -> str:
+    if not url.startswith(SEC_ARCHIVE_PREFIX):
+        raise ValueError(f"refusing non-SEC-archive URL: {url}")
     text = BeautifulSoup(http.sec_get_text(url), "html.parser").get_text(" ")
     text = re.sub(r"\s+", " ", text).strip()
     if section:
-        pos = text.lower().find(section.lower())
-        if pos >= 0:
-            text = text[pos:]
+        needle, lower = section.lower(), text.lower()
+        hits, pos = [], lower.find(needle)
+        while pos >= 0:
+            hits.append(pos)
+            pos = lower.find(needle, pos + 1)
+        if not hits:
+            return (f"[Section '{section}' not found; showing document start] " + text)[:max_chars]
+        # The first match is usually the table of contents; the body heading is the second.
+        text = text[hits[1] if len(hits) >= 2 else hits[0]:]
     return text[:max_chars]

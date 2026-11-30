@@ -52,3 +52,37 @@ def test_filing_text_and_section():
     url = edgar.list_filings("TEST", AS_OF)[0]["url"]
     assert edgar.get_filing_text(url).startswith("Cover page.")
     assert edgar.get_filing_text(url, section="risk factors").startswith("Risk Factors")
+
+
+@pytest.mark.parametrize("bad", [
+    "https://evil.example.com/Archives/edgar/data/123/x.htm",
+    "https://www.sec.gov.evil.com/Archives/x.htm",
+    "http://www.sec.gov/Archives/edgar/data/123/x.htm",
+    "https://www.sec.gov/cgi-bin/browse-edgar?company=test",
+])
+def test_filing_text_refuses_non_sec_archive_urls(monkeypatch, bad):
+    calls = []
+    monkeypatch.setattr("app.data.http.sec_get_text", lambda url: calls.append(url) or "")
+    with pytest.raises(ValueError, match="refusing non-SEC-archive URL"):
+        edgar.get_filing_text(bad)
+    assert calls == []
+
+
+TOC_URL = "https://www.sec.gov/Archives/edgar/data/123/000126000003/c.htm"
+TOC_HTML = (
+    "<html><body><p>Table of Contents</p><p>Item 1A. Risk Factors 12</p>"
+    "<p>Item 1B. Unresolved Staff Comments 20</p><p>Item 1A. Risk Factors</p>"
+    "<p>Supply chain risk is material.</p></body></html>"
+)
+
+
+def test_filing_text_section_skips_table_of_contents(monkeypatch):
+    monkeypatch.setattr("app.data.http.sec_get_text", lambda url: TOC_HTML)
+    out = edgar.get_filing_text(TOC_URL, section="risk factors")
+    assert out.startswith("Risk Factors Supply chain risk is material.")
+    assert "Unresolved" not in out
+
+
+def test_filing_text_missing_section_is_flagged():
+    out = edgar.get_filing_text(TOC_URL.replace("c.htm", "missing.htm"), section="Item 9")
+    assert out.startswith("[Section 'Item 9' not found")
