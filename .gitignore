@@ -1,1 +1,17 @@
+# secrets
+.env
+# python
+__pycache__/
+.venv/
+*.pyc
+.pytest_cache/
+# app data
+backend/app.db
+# node
+node_modules/
+frontend/dist/
+# eval caches (results and labels ARE committed)
+eval/data/
+.DS_Store
+# superpowers working files
 .superpowers/
