@@ -1,0 +1,21 @@
+ticker,sector,size
+AAPL,Technology,mega
+MSFT,Technology,mega
+NVDA,Technology,mega
+AMZN,Consumer Discretionary,mega
+JPM,Financials,mega
+JNJ,Health Care,large
+PFE,Health Care,large
+XOM,Energy,mega
+KO,Consumer Staples,large
+PG,Consumer Staples,large
+WMT,Consumer Staples,mega
+CAT,Industrials,large
+NEE,Utilities,large
+T,Communication Services,large
+DIS,Communication Services,large
+PLTR,Technology,large
+ETSY,Consumer Discretionary,mid
+CELH,Consumer Staples,mid
+GME,Consumer Discretionary,meme
+AMC,Communication Services,meme
