@@ -101,6 +101,7 @@ def run_research(ticker: str, strategy_id: str, as_of: str | None = None, *, llm
         ver = verify(llm, memo, evidence, model=s.strong_model, trace=trace, threshold=s.low_reliability_threshold)
         warn = " — LOW RELIABILITY" if ver["low_reliability"] else ""
         yield _step("verifier", "done", f"{ver['faithfulness']:.0%} of claims supported{warn}")
+        check_time()
 
         record = {
             "id": uuid.uuid4().hex[:12],

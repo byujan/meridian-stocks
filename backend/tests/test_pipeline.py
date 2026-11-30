@@ -1,3 +1,6 @@
+from types import SimpleNamespace
+
+import app.pipeline as pipeline
 from fake_sources import AS_OF, install
 from fakes import FakeLLM, default_responders
 
@@ -54,3 +57,49 @@ def test_portfolio_runs_each_ticker_and_summarizes(monkeypatch):
     assert events[-1]["type"] == "portfolio_summary" and events[-1]["flagged"][0]["ticker"] == "TEST"
     assert any(e["type"] == "step" and e.get("ticker") == "PEER" for e in events)
     assert list(run_portfolio([], "value", llm=FakeLLM({})))[0]["type"] == "error"
+
+
+def test_research_timeout_checked_after_verifier_saves_nothing(monkeypatch):
+    install(monkeypatch)
+    clock = {"late": False}
+    monkeypatch.setattr(pipeline, "time", SimpleNamespace(monotonic=lambda: 1000.0 if clock["late"] else 0.0))
+    responders = default_responders()
+    verification = responders["Verification"]
+
+    def slow_verifier(user):
+        clock["late"] = True   # the run goes over the limit while the verifier is working
+        return verification(user)
+
+    responders["Verification"] = slow_verifier
+    events = list(run_research("TEST", "value", AS_OF, llm=FakeLLM(responders)))
+    assert events[-1]["type"] == "error" and "exceeded" in events[-1]["message"]
+    assert not any(e["type"] == "memo" for e in events)
+    assert store.list_memos() == []
+
+
+def test_portfolio_worker_crash_still_yields_row(monkeypatch):
+    install(monkeypatch)
+    real_get_strategy = pipeline.strategies.get_strategy
+    calls = {"n": 0}
+
+    def flaky_get_strategy(sid):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("strategy store down")
+        return real_get_strategy(sid)
+
+    monkeypatch.setattr(pipeline.strategies, "get_strategy", flaky_get_strategy)
+    events = list(run_portfolio(["TEST", "PEER"], "value", AS_OF, llm=FakeLLM(default_responders())))
+    rows = [e for e in events if e["type"] == "portfolio_row"]
+    assert sorted(r["ticker"] for r in rows) == ["PEER", "TEST"]
+    assert sum("error" in r for r in rows) == 1
+    assert "RuntimeError: strategy store down" in next(r["error"] for r in rows if "error" in r)
+    assert events[-1]["type"] == "portfolio_summary"
+
+
+def test_portfolio_summary_failure_still_ends_with_summary_event(monkeypatch):
+    install(monkeypatch)
+    responders = default_responders()
+    responders["PortfolioSummary"] = lambda u: (_ for _ in ()).throw(RuntimeError("summary model down"))
+    events = list(run_portfolio(["TEST"], "value", AS_OF, llm=FakeLLM(responders)))
+    assert events[-1] == {"type": "portfolio_summary", "summary": "Summary unavailable (RuntimeError).", "flagged": []}

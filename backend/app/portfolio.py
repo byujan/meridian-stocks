@@ -21,6 +21,8 @@ def run_portfolio(tickers: list[str], strategy_id: str, as_of: str | None = None
         try:
             for ev in run_research(ticker, strategy_id, as_of, llm=llm):
                 events.put({**ev, "ticker": ticker})
+        except Exception as exc:
+            events.put({"type": "error", "message": f"{type(exc).__name__}: {exc}", "ticker": ticker})
         finally:
             events.put(_DONE)
 
@@ -55,10 +57,14 @@ def run_portfolio(tickers: list[str], strategy_id: str, as_of: str | None = None
         f"- {r['ticker']}: {r['stance']} ({r['confidence']:.0%} confidence, {r['faithfulness']:.0%} of claims "
         f"verified{', LOW RELIABILITY' if r['low_reliability'] else ''}). {r['thesis']}" for r in ok)
     s = get_settings()
-    summary = llm.structured(
-        step="portfolio_summary", model=s.fast_model,
-        system="Summarize research results for an individual investor's portfolio in 3-5 sentences. Flag holdings "
-               "that are Bearish, low-confidence or low-reliability, with a one-line reason each. Research only, "
-               "never advice to buy or sell.",
-        user=f"Strategy: {strategy_id}\nHoldings:\n{listing}", schema=PortfolioSummary, trace=Trace())
+    try:
+        summary = llm.structured(
+            step="portfolio_summary", model=s.fast_model,
+            system="Summarize research results for an individual investor's portfolio in 3-5 sentences. Flag holdings "
+                   "that are Bearish, low-confidence or low-reliability, with a one-line reason each. Research only, "
+                   "never advice to buy or sell.",
+            user=f"Strategy: {strategy_id}\nHoldings:\n{listing}", schema=PortfolioSummary, trace=Trace())
+    except Exception as exc:
+        yield {"type": "portfolio_summary", "summary": f"Summary unavailable ({type(exc).__name__}).", "flagged": []}
+        return
     yield {"type": "portfolio_summary", **summary.model_dump()}
