@@ -3,7 +3,7 @@ from fakes import FakeLLM, default_responders
 
 from app.agents.gather import gather
 from app.agents.lead import LeadContext, build_tools, run_lead
-from app.agents.schemas import AnalystReport, Claim
+from app.agents.schemas import AnalystReport, Claim, Memo
 from app.evidence import EvidenceStore
 from app.llm import Trace
 from app.strategies import get_strategy
@@ -50,3 +50,24 @@ def test_confidence_capped_when_data_missing(monkeypatch):
     memo = run_lead(FakeLLM(default_responders()), _ctx(monkeypatch, gaps=[], insufficient=True),
                     model="strong", trace=Trace(), max_tool_calls=3)
     assert memo.confidence == 0.5
+
+
+def test_run_lead_drops_bogus_evidence_ids(monkeypatch):
+    responders = default_responders()
+    responders["Memo"] = lambda user: Memo(
+        stance="Bullish", confidence=0.8, thesis="t", bull_case="b", bear_case="r", risks=[],
+        strategy_fit_summary="s", claims=[Claim(text="Price is up.", evidence_ids=["price:summary", "bogus:99"])],
+    )
+    memo = run_lead(FakeLLM(responders), _ctx(monkeypatch, gaps=[]), model="strong", trace=Trace(), max_tool_calls=3)
+    assert memo.claims[0].evidence_ids == ["price:summary"]
+
+
+def test_low_confidence_not_raised_by_cap(monkeypatch):
+    responders = default_responders()
+    responders["Memo"] = lambda user: Memo(
+        stance="Neutral", confidence=0.3, thesis="t", bull_case="b", bear_case="r", risks=[],
+        strategy_fit_summary="s", claims=[Claim(text="x", evidence_ids=["price:summary"])],
+    )
+    memo = run_lead(FakeLLM(responders), _ctx(monkeypatch, gaps=["news (no articles)"]),
+                    model="strong", trace=Trace(), max_tool_calls=3)
+    assert memo.confidence == 0.3
