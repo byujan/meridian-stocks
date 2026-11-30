@@ -2,6 +2,7 @@ import math
 import statistics
 from datetime import date, timedelta
 
+import pandas as pd
 import yfinance as yf
 
 from .cache import cached
@@ -9,17 +10,25 @@ from .cache import cached
 
 def _download(ticker: str, start: date, end_exclusive: date) -> list[dict]:
     df = yf.Ticker(ticker).history(start=start.isoformat(), end=end_exclusive.isoformat(), auto_adjust=True)
-    return [
-        {"date": idx.date().isoformat(), "close": float(row["Close"]), "volume": int(row["Volume"])}
-        for idx, row in df.iterrows()
-    ]
+    rows = []
+    for idx, row in df.iterrows():
+        if pd.isna(row["Close"]):
+            continue
+        volume = 0 if pd.isna(row["Volume"]) else int(row["Volume"])
+        rows.append({"date": idx.date().isoformat(), "close": float(row["Close"]), "volume": volume})
+    return rows
 
 
 @cached("prices")
 def get_price_history(ticker: str, as_of: str, lookback_days: int = 400) -> list[dict]:
     end = date.fromisoformat(as_of)
     rows = _download(ticker, end - timedelta(days=lookback_days), end + timedelta(days=1))
-    return [r for r in rows if r["date"] <= as_of]
+    out = [r for r in rows if r["date"] <= as_of]
+    if not out:
+        # Raise instead of returning []: the cache stores any return value, so an empty
+        # result from a transient outage would otherwise be cached as "no price data".
+        raise ValueError(f"no price data for {ticker} up to {as_of}")
+    return out
 
 
 def summarize_prices(rows: list[dict]) -> dict | None:

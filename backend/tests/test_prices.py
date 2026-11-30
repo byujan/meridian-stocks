@@ -1,3 +1,6 @@
+from datetime import date
+
+import pandas as pd
 import pytest
 
 from app.data import prices
@@ -40,3 +43,41 @@ def test_evidence_store_ids_and_render():
     assert "[news:0] (2026-06-01) Headline\nBody" in text and "price:summary" not in text
     assert len(ev.render(ids=["price:summary"], max_chars=100)) < 150
     assert EvidenceStore().render() == "(no evidence)"
+
+
+def test_empty_history_raises_and_is_not_cached(monkeypatch):
+    calls = []
+
+    def fake_download(t, s, e):
+        calls.append(t)
+        return []
+
+    monkeypatch.setattr(prices, "_download", fake_download)
+    with pytest.raises(ValueError, match="no price data for AAPL up to 2026-06-15"):
+        prices.get_price_history("AAPL", "2026-06-15")
+    with pytest.raises(ValueError):
+        prices.get_price_history("AAPL", "2026-06-15")
+    assert len(calls) == 2
+
+
+class _FakeTicker:
+    frame = None
+
+    def __init__(self, ticker):
+        self.ticker = ticker
+
+    def history(self, start, end, auto_adjust):
+        return _FakeTicker.frame
+
+
+def test_download_drops_nan_close_and_zeroes_nan_volume(monkeypatch):
+    _FakeTicker.frame = pd.DataFrame(
+        {"Close": [1.0, float("nan"), 3.0], "Volume": [10, 20, float("nan")]},
+        index=pd.DatetimeIndex(["2026-06-10", "2026-06-11", "2026-06-12"]),
+    )
+    monkeypatch.setattr(prices.yf, "Ticker", _FakeTicker)
+    rows = prices._download("AAPL", date(2026, 6, 1), date(2026, 6, 16))
+    assert rows == [
+        {"date": "2026-06-10", "close": 1.0, "volume": 10},
+        {"date": "2026-06-12", "close": 3.0, "volume": 0},
+    ]
