@@ -50,11 +50,23 @@ def hits(stances: pd.Series, excess: pd.Series) -> pd.Series:
 
 
 def main():
-    runs = pd.DataFrame([r for r in read_jsonl(RUNS_PATH) if not r.get("error")])
+    all_rows = pd.DataFrame(read_jsonl(RUNS_PATH))
+    if all_rows.empty:
+        print("No runs to score.")
+        return
+    if "error" not in all_rows:
+        all_rows["error"] = None
+    latest = all_rows.drop_duplicates(["ticker", "as_of"], keep="last")   # last row per pair wins
+    failed = latest[latest["error"].notna() & (latest["error"] != "")]
+    n_attempted, n_failed = len(latest), len(failed)
+    failed[["ticker", "as_of", "error"]].to_csv(RESULTS_DIR / "backtest_failures.csv", index=False)
+    print(f"Attempted {n_attempted} ticker/date pairs; {n_failed} failed.")
+    if n_failed:
+        print("Failure reasons:\n" + failed["error"].astype(str).str[:60].value_counts().to_string())
+    runs = latest.drop(index=failed.index).reset_index(drop=True)
     if runs.empty:
         print("No successful runs to score.")
         return
-    runs = runs.drop_duplicates(["ticker", "as_of"], keep="last").reset_index(drop=True)
 
     spy = {d: forward_returns("SPY", d) for d in runs["as_of"].unique()}
     fr = runs.apply(lambda r: forward_returns(r["ticker"], r["as_of"]), axis=1, result_type="expand")
@@ -128,8 +140,11 @@ def main():
     ax.set_ylim(0, 1); ax.set_title("Does confidence track being right? (3m)"); ax.set_ylabel("hit rate")
     fig.tight_layout(); fig.savefig(RESULTS_DIR / "calibration.png", dpi=150)
 
-    impact = {"memos": len(runs), "median_seconds": runs["duration_s"].median(), "mean_seconds": runs["duration_s"].mean(),
-              "mean_cost_usd_list_price": runs["cost_usd"].mean(), "total_cost_usd_list_price": runs["cost_usd"].sum(),
+    impact = {"n_attempted": n_attempted, "n_failed": n_failed, "memos": len(runs),
+              "median_seconds_successful": runs["duration_s"].median(),
+              "mean_seconds_successful": runs["duration_s"].mean(),
+              "mean_cost_usd_list_price_successful": runs["cost_usd"].mean(),
+              "total_cost_usd_list_price_successful": runs["cost_usd"].sum(),
               "est_seconds_10_holding_portfolio": runs["duration_s"].median() * 10 / 2}
     pd.DataFrame([impact]).round(3).to_csv(RESULTS_DIR / "impact.csv", index=False)
     print(impact)
