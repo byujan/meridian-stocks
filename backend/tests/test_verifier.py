@@ -59,3 +59,12 @@ def test_hallucinated_evidence_ids_are_unsupported():
                  model="strong", trace=Trace(), threshold=0.30)
     assert out["verdicts"][0]["verdict"] == "unsupported"
     assert out["verdicts"][0]["reason"] == "No evidence cited."
+
+
+def test_one_based_verdict_indices_are_shifted():
+    claims = [Claim(text="a", evidence_ids=["fund:revenue"]), Claim(text="b", evidence_ids=["fund:revenue"])]
+    llm = FakeLLM({"Verification": lambda u: Verification(verdicts=[
+        ClaimVerdict(index=1, verdict="supported", reason="first"),
+        ClaimVerdict(index=2, verdict="unsupported", reason="second")])})
+    out = verify(llm, _memo(claims), _evidence(), model="strong", trace=Trace(), threshold=0.30)
+    assert [(v["verdict"], v["reason"]) for v in out["verdicts"]] == [("supported", "first"), ("unsupported", "second")]

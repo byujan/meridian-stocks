@@ -92,8 +92,10 @@ def gather(ticker: str, as_of: str, evidence: EvidenceStore) -> GatherResult:
         if g.spy_summary:
             evidence.add(Evidence(id="price:spy", kind="price", title="SPY (S&P 500 ETF) price summary",
                                   content=_price_text(g.spy_summary, "SPY"), date=g.spy_summary["as_of_date"]))
+        else:
+            g.gaps.append("benchmark SPY (unavailable)")
     except Exception:
-        pass  # benchmark is nice-to-have
+        g.gaps.append("benchmark SPY (unavailable)")  # the momentum rule needs SPY, so this caps confidence
 
     try:
         g.fundamentals = edgar.get_fundamentals(g.ticker, as_of)

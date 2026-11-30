@@ -8,7 +8,7 @@ def test_settings_read_env(tmp_path):
     assert s.app_db_path == tmp_path / "test.db"
     assert s.parley_api_key == "test-key"
     assert s.max_followup_calls == 3
-    assert s.run_timeout_s == 120
+    assert s.run_timeout_s == 300 and s.target_run_s == 120
     assert s.low_reliability_threshold == pytest.approx(0.30)
 
 

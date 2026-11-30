@@ -33,3 +33,19 @@ def test_gather_unknown_ticker(monkeypatch):
     install(monkeypatch)
     with pytest.raises(UnknownTicker):
         gather("NOPE", AS_OF, EvidenceStore())
+
+
+def test_gather_adds_gap_when_spy_benchmark_fails(monkeypatch):
+    from app.data import prices
+    install(monkeypatch)
+    real = prices.get_price_history
+
+    def flaky(ticker, as_of):
+        if ticker == "SPY":
+            raise RuntimeError("spy down")
+        return real(ticker, as_of)
+
+    monkeypatch.setattr(prices, "get_price_history", flaky)
+    ev = EvidenceStore()
+    g = gather("TEST", AS_OF, ev)
+    assert g.gaps == ["benchmark SPY (unavailable)"] and not ev.has("price:spy") and ev.has("price:summary")

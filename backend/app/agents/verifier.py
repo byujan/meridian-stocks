@@ -25,6 +25,9 @@ def verify(llm: LLM, memo: Memo, evidence: EvidenceStore, *, model: str, trace: 
     result = llm.structured(step="verifier", model=model, system=SYSTEM, user="\n\n".join(blocks),
                             schema=Verification, trace=trace)
     by_index = {v.index: v for v in result.verdicts}
+    n_claims = len(memo.claims)
+    if set(by_index) == set(range(1, n_claims + 1)):  # model numbered the claims from 1; the prompt starts at 0
+        by_index = {k - 1: v for k, v in by_index.items()}
 
     verdicts = []
     for i, claim in enumerate(memo.claims):
