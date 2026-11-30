@@ -18,7 +18,7 @@ export interface MemoRecord {
   price_series: { date: string; close: number }[];
   evidence: Evidence[];
   trace: { totals: TraceTotals; tool_calls: { tool: string; input: Record<string, unknown> }[] };
-  gaps: string[]; disclaimer: string; duration_s: number;
+  gaps: string[]; disclaimer: string; duration_s: number; over_target?: boolean;
 }
 export interface MemoSummary { id: string; ticker: string; strategy_id: string; as_of: string; created_at: string; stance: Stance | null; faithfulness: number | null }
 export interface Strategy { id: string; name: string; description: string; rules: string[] }

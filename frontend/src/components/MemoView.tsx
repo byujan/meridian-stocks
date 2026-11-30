@@ -83,7 +83,7 @@ export default function MemoView({ record }: { record: MemoRecord }) {
           <p className="muted">{open.id}{open.date ? ` · ${open.date}` : ""}</p>
           <h4>{open.title}</h4>
           <p className="evidence-content">{open.content}</p>
-          {open.url && <a href={open.url} target="_blank" rel="noreferrer">Open source ↗</a>}
+          {open.url && /^https?:\/\//.test(open.url) && <a href={open.url} target="_blank" rel="noreferrer">Open source ↗</a>}
         </aside>
       )}
 
@@ -93,6 +93,7 @@ export default function MemoView({ record }: { record: MemoRecord }) {
           {record.duration_s}s · {t.llm_calls} model calls · {t.tool_calls} follow-up lookups ·
           {" "}{(t.input_tokens + t.output_tokens).toLocaleString()} tokens · ~${t.cost_usd.toFixed(3)} at list price
         </p>
+        {record.over_target && <p className="muted">Took longer than the 2-minute target.</p>}
       </footer>
     </article>
   );

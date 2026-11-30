@@ -17,7 +17,8 @@ class Settings(BaseSettings):
     strong_model: str = "claude-sonnet-4-5"
     app_db_path: Path = BACKEND_DIR / "app.db"
     max_followup_calls: int = 3
-    run_timeout_s: int = 120
+    run_timeout_s: int = 300
+    target_run_s: int = 120
     low_reliability_threshold: float = 0.30
 
 

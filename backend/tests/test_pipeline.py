@@ -59,19 +59,37 @@ def test_portfolio_runs_each_ticker_and_summarizes(monkeypatch):
     assert list(run_portfolio([], "value", llm=FakeLLM({})))[0]["type"] == "error"
 
 
-def test_research_timeout_checked_after_verifier_saves_nothing(monkeypatch):
+def _slow_stage_run(monkeypatch, late_at: float, stage: str):
+    """Run the pipeline with a fake clock that jumps to `late_at` while the given LLM stage is working."""
     install(monkeypatch)
-    clock = {"late": False}
-    monkeypatch.setattr(pipeline, "time", SimpleNamespace(monotonic=lambda: 1000.0 if clock["late"] else 0.0))
+    clock = {"now": 0.0}
+    monkeypatch.setattr(pipeline, "time", SimpleNamespace(monotonic=lambda: clock["now"]))
     responders = default_responders()
-    verification = responders["Verification"]
+    inner = responders[stage]
 
-    def slow_verifier(user):
-        clock["late"] = True   # the run goes over the limit while the verifier is working
-        return verification(user)
+    def slow(user):
+        clock["now"] = late_at
+        return inner(user)
 
-    responders["Verification"] = slow_verifier
-    events = list(run_research("TEST", "value", AS_OF, llm=FakeLLM(responders)))
+    responders[stage] = slow
+    return list(run_research("TEST", "value", AS_OF, llm=FakeLLM(responders)))
+
+
+def test_run_over_target_but_under_hard_limit_is_saved_and_flagged(monkeypatch):
+    events = _slow_stage_run(monkeypatch, 200.0, "Verification")   # 120 < 200 < 300
+    assert events[-1]["type"] == "memo"
+    assert events[-1]["record"]["over_target"] is True
+    assert store.get_memo(events[-1]["memo_id"])["over_target"] is True
+
+
+def test_fast_run_is_not_flagged_over_target(monkeypatch):
+    install(monkeypatch)
+    events = list(run_research("TEST", "value", AS_OF, llm=FakeLLM(default_responders())))
+    assert events[-1]["record"]["over_target"] is False
+
+
+def test_run_over_hard_limit_aborts_at_stage_check_and_saves_nothing(monkeypatch):
+    events = _slow_stage_run(monkeypatch, 1000.0, "Memo")   # over 300 s during the lead stage
     assert events[-1]["type"] == "error" and "exceeded" in events[-1]["message"]
     assert not any(e["type"] == "memo" for e in events)
     assert store.list_memos() == []

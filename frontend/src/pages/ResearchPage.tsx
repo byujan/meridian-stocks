@@ -20,26 +20,28 @@ export default function ResearchPage() {
   const refreshHistory = () => getJSON<MemoSummary[]>("/api/memos").then(setHistory).catch(() => undefined);
 
   useEffect(() => {
-    getJSON<Strategy[]>("/api/strategies").then(setStrategies).catch((e) => setError(String(e)));
+    getJSON<Strategy[]>("/api/strategies").then(setStrategies).catch((e) => setError(e instanceof Error ? e.message : String(e)));
     refreshHistory();
   }, []);
 
   useEffect(() => {
     const id = params.get("memo");
     if (id && id !== record?.id) {
-      getJSON<MemoRecord>(`/api/memos/${id}`).then((r) => { setRecord(r); setSteps([]); }).catch((e) => setError(String(e)));
+      getJSON<MemoRecord>(`/api/memos/${id}`).then((r) => { setRecord(r); setSteps([]); }).catch((e) => setError(e instanceof Error ? e.message : String(e)));
     }
   }, [params]); // eslint-disable-line react-hooks/exhaustive-deps
 
   async function run(e: FormEvent) {
     e.preventDefault();
     setRunning(true); setSteps([]); setRecord(null); setError("");
+    let ended = false;   // saw a memo or an error event
     try {
       await streamEvents("/api/research", { ticker, strategy_id: strategyId, as_of: asOf || null }, (ev) => {
         if (ev.type === "step") setSteps((s) => [...s, ev]);
-        else if (ev.type === "memo") { setRecord(ev.record); setParams({ memo: ev.memo_id }, { replace: true }); }
-        else if (ev.type === "error") setError(ev.message);
+        else if (ev.type === "memo") { ended = true; setRecord(ev.record); setParams({ memo: ev.memo_id }, { replace: true }); }
+        else if (ev.type === "error") { ended = true; setError(ev.message); }
       });
+      if (!ended) setError("Run ended unexpectedly — check the backend logs.");
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {

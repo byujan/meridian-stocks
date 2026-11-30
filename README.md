@@ -19,7 +19,7 @@ React (Vite) ──SSE──► FastAPI ──► pipeline:
 
 ## Setup
 
-Requirements: Python 3.13 + [uv](https://docs.astral.sh/uv/), Node 20+.
+Requirements: Python 3.13 + [uv](https://docs.astral.sh/uv/), Node 26 (tested).
 
 ```bash
 cd backend
@@ -59,12 +59,12 @@ Scripts: `run_sentiment.py`, `run_backtest.py` (resumable), `leakage_probe.py`, 
 ## Limitations
 
 - Small backtest sample (20 tickers × 4 dates), so results are directional only.
-- Possible residual model-memory leakage: see `eval/results/leakage_probe.csv`.
+- Possible residual model-memory leakage: see `eval/results/leakage_probe.csv` (created by `leakage_probe.py`).
 - The LLM verifier can be wrong; its agreement with human labels is reported above.
 - Free news coverage is thin for small caps.
 - Annual-only fundamentals can be up to a year stale.
-- Prices use split/dividend-adjusted closes, which are back-adjusted after the as-of date, so eval returns carry a tiny look-ahead.
-- The 120 s run limit is checked between pipeline stages, not mid-call, so a run can exceed it by the length of the stage in progress.
+- Prices are split- and dividend-adjusted by yfinance. Returns are unaffected, but past price levels shift after later splits/dividends, which can bias P/E and dividend yield for historical as-of dates. Checked: none of the 20 backtest tickers split after 2026-05-15.
+- Runs target 2 minutes; a hard 5-minute cap is checked between pipeline stages, and slower runs are flagged, not discarded.
 - Backtest confidence intervals are cluster-bootstrapped over only 4 as-of dates, so they are coarse.
 - The faithfulness comparison mixes two judgments (our claims against cited sources, and the plain-LLM baseline against ground truth). Both like-for-like rates are reported.
 - Not investment advice.

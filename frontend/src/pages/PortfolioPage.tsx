@@ -22,8 +22,10 @@ export default function PortfolioPage() {
 
   useEffect(() => {
     getJSON<{ holdings: Holding[] }>("/api/portfolio")
-      .then((p) => setText(p.holdings.map((h) => (h.shares ? `${h.ticker} ${h.shares}` : h.ticker)).join("\n")));
-    getJSON<Strategy[]>("/api/strategies").then(setStrategies);
+      .then((p) => setText(p.holdings.map((h) => (h.shares ? `${h.ticker} ${h.shares}` : h.ticker)).join("\n")))
+      .catch((e) => setError(e instanceof Error ? e.message : String(e)));
+    getJSON<Strategy[]>("/api/strategies").then(setStrategies)
+      .catch((e) => setError(e instanceof Error ? e.message : String(e)));
   }, []);
 
   async function save() {

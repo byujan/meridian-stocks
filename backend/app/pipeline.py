@@ -101,8 +101,8 @@ def run_research(ticker: str, strategy_id: str, as_of: str | None = None, *, llm
         ver = verify(llm, memo, evidence, model=s.strong_model, trace=trace, threshold=s.low_reliability_threshold)
         warn = " — LOW RELIABILITY" if ver["low_reliability"] else ""
         yield _step("verifier", "done", f"{ver['faithfulness']:.0%} of claims supported{warn}")
-        check_time()
 
+        duration_s = round(time.monotonic() - t0, 1)
         record = {
             "id": uuid.uuid4().hex[:12],
             "ticker": g.ticker, "company": g.company, "strategy_id": strategy["id"], "strategy_name": strategy["name"],
@@ -115,7 +115,8 @@ def run_research(ticker: str, strategy_id: str, as_of: str | None = None, *, llm
                           "items": [v.model_dump() for v in scores.values()]},
             "price_series": [{"date": r["date"], "close": r["close"]} for r in g.prices[-260:]],
             "evidence": evidence.to_list(), "trace": trace.to_dict(), "gaps": g.gaps,
-            "disclaimer": DISCLAIMER, "duration_s": round(time.monotonic() - t0, 1),
+            "disclaimer": DISCLAIMER, "duration_s": duration_s,
+            "over_target": duration_s > s.target_run_s,
         }
         if save:
             store.save_memo(record)
