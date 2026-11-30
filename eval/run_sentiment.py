@@ -21,12 +21,16 @@ from common import DATA_DIR, RESULTS_DIR  # noqa: E402
 PHRASEBANK_URL = "https://huggingface.co/datasets/takala/financial_phrasebank/resolve/main/data/FinancialPhraseBank-v1.0.zip"
 LLM_THRESHOLD, VADER_THRESHOLD = 0.15, 0.05
 N_SAMPLE, SEED = 500, 42
+LABELS = ["positive", "negative", "neutral"]
+FINBERT_NOTE = "ProsusAI/finbert was fine-tuned on Financial PhraseBank — score is optimistic (train/test overlap)."
 
 
 def load_phrasebank() -> list[tuple[str, str]]:
     zpath = DATA_DIR / "FinancialPhraseBank-v1.0.zip"
     if not zpath.exists():
-        zpath.write_bytes(httpx.get(PHRASEBANK_URL, follow_redirects=True, timeout=60).content)
+        resp = httpx.get(PHRASEBANK_URL, follow_redirects=True, timeout=60)
+        resp.raise_for_status()
+        zpath.write_bytes(resp.content)
     with zipfile.ZipFile(zpath) as z:
         name = next(n for n in z.namelist() if n.endswith("Sentences_AllAgree.txt"))
         lines = io.TextIOWrapper(z.open(name), encoding="latin-1").read().splitlines()
@@ -44,10 +48,17 @@ def run_llm(texts):
     from app.config import get_settings
     from app.llm import ParleyLLM, Trace
 
-    trace = Trace()
-    scores = score_texts(ParleyLLM(), [(str(i), t) for i, t in enumerate(texts)], model=get_settings().fast_model,
-                         trace=trace, subject=None, batch_size=25)
-    preds = [to_label(scores[str(i)].score, LLM_THRESHOLD) if str(i) in scores else "neutral" for i in range(len(texts))]
+    trace, llm, model = Trace(), ParleyLLM(), get_settings().fast_model
+    items = [(str(i), t) for i, t in enumerate(texts)]
+    scores = {}
+    for start in range(0, len(items), 25):
+        try:
+            scores.update(score_texts(llm, items[start:start + 25], model=model, trace=trace, subject=None,
+                                      batch_size=25))
+        except Exception as exc:  # a failed batch leaves its items missing; the run continues
+            print(f"batch at {start} failed: {type(exc).__name__}: {exc}")
+    # Items the model omitted (or whose batch failed) are predicted "missing", which counts as wrong.
+    preds = [to_label(scores[str(i)].score, LLM_THRESHOLD) if str(i) in scores else "missing" for i in range(len(texts))]
     return preds, trace.totals()["cost_usd"]
 
 
@@ -82,16 +93,19 @@ def main():
         preds, cost = fn(texts)
         secs = time.monotonic() - t0
         preds_df[name] = preds
-        metrics.append({"system": name, "n": len(texts), "accuracy": accuracy_score(gold, preds),
-                        "macro_f1": f1_score(gold, preds, average="macro"), "seconds": round(secs, 1),
+        metrics.append({"system": name, "n": len(texts), "n_missing": sum(p == "missing" for p in preds),
+                        "accuracy": accuracy_score(gold, preds),
+                        "macro_f1": f1_score(gold, preds, labels=LABELS, average="macro", zero_division=0),
+                        "note": FINBERT_NOTE if name == "FinBERT" else "", "seconds": round(secs, 1),
                         "seconds_per_1k": round(secs / len(texts) * 1000, 1),
                         "cost_usd_per_1k_list_price": round(cost / len(texts) * 1000, 4)})
         print(metrics[-1])
+    print("NOTE:", FINBERT_NOTE)
     preds_df.to_csv(RESULTS_DIR / "sentiment_predictions.csv", index=False)
     m = pd.DataFrame(metrics)
     m.to_csv(RESULTS_DIR / "sentiment_metrics.csv", index=False)
     ax = m.plot.bar(x="system", y=["accuracy", "macro_f1"], rot=0, ylim=(0, 1), figsize=(8, 4),
-                    title="Sentiment on Financial PhraseBank (all-agree, n=500)")
+                    title=f"Sentiment on Financial PhraseBank (all-agree, n={N_SAMPLE})")
     ax.figure.tight_layout()
     ax.figure.savefig(RESULTS_DIR / "sentiment_accuracy.png", dpi=150)
 
