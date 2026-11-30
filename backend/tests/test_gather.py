@@ -1,0 +1,35 @@
+import pytest
+from fake_sources import AS_OF, install
+
+from app.agents.gather import gather
+from app.config import get_settings
+from app.data.edgar import UnknownTicker
+from app.evidence import EvidenceStore
+
+
+def test_gather_builds_citable_evidence(monkeypatch):
+    install(monkeypatch)
+    ev = EvidenceStore()
+    g = gather("TEST", AS_OF, ev)
+    assert g.company == "Test Corp" and g.gaps == []
+    ids = {e.id for e in ev.all()}
+    assert {"price:summary", "price:spy", "fund:revenue", "fund:revenue_growth_yoy", "fund:pe_ratio",
+            "news:0", "news:1", "filing:8-K-2026-05-20", "filing:10-K-2026-02-15"} <= ids
+    assert g.filings["filing:8-K-2026-05-20"].endswith("/c.htm")
+    pe = ev.get("fund:pe_ratio").content
+    assert pe.startswith("P/E ratio") and "10-K filed 2026-02-15" in pe
+    assert max(e.date for e in ev.all() if e.date) <= AS_OF
+
+
+def test_gather_records_gaps_instead_of_failing(monkeypatch):
+    install(monkeypatch)
+    monkeypatch.setenv("FINNHUB_API_KEY", "")
+    get_settings.cache_clear()
+    g = gather("TEST", AS_OF, EvidenceStore())
+    assert any(gap.startswith("news") for gap in g.gaps)
+
+
+def test_gather_unknown_ticker(monkeypatch):
+    install(monkeypatch)
+    with pytest.raises(UnknownTicker):
+        gather("NOPE", AS_OF, EvidenceStore())
