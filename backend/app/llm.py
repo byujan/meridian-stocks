@@ -1,6 +1,6 @@
 import time
 from dataclasses import dataclass, field
-from typing import Any, Callable, Protocol, TypeVar
+from typing import Any, Callable, Iterator, Protocol, TypeVar
 
 import anthropic
 from pydantic import BaseModel, ValidationError
@@ -56,6 +56,9 @@ class LLM(Protocol):
                    final_schema: type[T], max_tool_calls: int, trace: Trace,
                    on_tool_call: Callable[[str, dict], None] | None = None, max_tokens: int = 4096) -> T: ...
 
+    def stream_text(self, *, step: str, model: str, system: list[str], messages: list[dict], trace: Trace,
+                    max_tokens: int = 2048) -> Iterator[str]: ...
+
 
 def _submit_tool(schema: type[BaseModel], name: str) -> dict:
     return {
@@ -65,18 +68,21 @@ def _submit_tool(schema: type[BaseModel], name: str) -> dict:
     }
 
 
+def make_client(settings: Settings | None = None) -> anthropic.Anthropic:
+    """Anthropic client: the direct Anthropic API if ANTHROPIC_API_KEY is set, otherwise the MIT Parley gateway."""
+    s = settings or get_settings()
+    if s.anthropic_api_key:
+        return anthropic.Anthropic(api_key=s.anthropic_api_key, max_retries=3, timeout=90.0)
+    if s.parley_api_key:
+        return anthropic.Anthropic(api_key=s.parley_api_key, base_url=s.parley_base_url, max_retries=3, timeout=90.0)
+    raise LLMError("No model key is set. Add ANTHROPIC_API_KEY or PARLEY_API_KEY to backend/.env.")
+
+
 class ParleyLLM:
-    """Claude via the MIT Parley gateway (Anthropic-compatible API)."""
+    """Claude via the Anthropic API or the MIT Parley gateway (same API shape)."""
 
     def __init__(self, client: Any = None, settings: Settings | None = None) -> None:
-        if client is None:
-            s = settings or get_settings()
-            if not s.parley_api_key:
-                raise LLMError("PARLEY_API_KEY is not set. Add it to backend/.env.")
-            client = anthropic.Anthropic(
-                api_key=s.parley_api_key, base_url=s.parley_base_url, max_retries=3, timeout=90.0
-            )
-        self.client = client
+        self.client = client if client is not None else make_client(settings)
 
     def _create(self, step: str, trace: Trace, **kwargs):
         t0 = time.monotonic()
@@ -155,3 +161,13 @@ class ParleyLLM:
                     results.append({"type": "text", "text": "Call a research tool or submit_memo."})
             messages = [*messages, {"role": "assistant", "content": resp.content}, {"role": "user", "content": results}]
         raise LLMError(f"{step}: agent loop did not finish")
+
+    def stream_text(self, *, step, model, system, messages, trace, max_tokens=2048):
+        """Stream a plain-text reply. The last system block is cached, so follow-up turns reuse it."""
+        blocks = [{"type": "text", "text": t} for t in system]
+        blocks[-1]["cache_control"] = {"type": "ephemeral"}
+        t0 = time.monotonic()
+        with self.client.messages.stream(model=model, max_tokens=max_tokens, system=blocks, messages=messages) as stream:
+            yield from stream.text_stream
+            final = stream.get_final_message()
+        trace.record(step, model, final.usage, time.monotonic() - t0)

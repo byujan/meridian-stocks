@@ -1,100 +1,228 @@
-import { useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { AlertTriangle, CheckCircle2, CircleDashed, CircleHelp, Info, MessageSquareText, XCircle } from "lucide-react";
 import type { Evidence, MemoRecord } from "../api";
+import EvidenceDrawer from "./EvidenceDrawer";
+import MemoChat from "./MemoChat";
 import { PriceChart, SentimentChart } from "./Charts";
 import StanceBadge from "./StanceBadge";
 
-const VERDICT_ICON = { supported: "✓", partially: "◐", unsupported: "⚠" } as const;
+const VERDICT = {
+  supported: { icon: CheckCircle2, label: "Supported by source" },
+  partially: { icon: CircleDashed, label: "Partly supported" },
+  unsupported: { icon: XCircle, label: "Not supported by source" },
+} as const;
+
+const RULE = {
+  pass: { icon: CheckCircle2, label: "Meets" },
+  fail: { icon: XCircle, label: "Misses" },
+  unknown: { icon: CircleHelp, label: "Not enough data" },
+} as const;
+
+const SECTIONS = [
+  { id: "summary", label: "Summary" },
+  { id: "strategy", label: "Strategy fit" },
+  { id: "market", label: "Price and news" },
+  { id: "claims", label: "Claims and sources" },
+];
+
+function longDate(iso: string) {
+  return new Date(`${iso}T00:00:00`).toLocaleDateString(undefined, { month: "long", day: "numeric", year: "numeric" });
+}
+
+function Meter({ label, value, display, tone }: { label: string; value: number; display: string; tone: "brand" | "bull" | "warn" }) {
+  return (
+    <div className="meter">
+      <div className="meter-row"><span>{label}</span><strong>{display}</strong></div>
+      <div className={`meter-track tone-${tone}`}><span style={{ width: `${Math.round(value * 100)}%` }} /></div>
+    </div>
+  );
+}
+
+/** Highlights the section currently in view. */
+function useActiveSection(ids: string[]) {
+  const [active, setActive] = useState(ids[0]);
+  useEffect(() => {
+    const obs = new IntersectionObserver(
+      (entries) => {
+        const visible = entries.filter((e) => e.isIntersecting).sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top);
+        if (visible[0]) setActive(visible[0].target.id);
+      },
+      { rootMargin: "-120px 0px -55% 0px" },
+    );
+    ids.forEach((id) => { const el = document.getElementById(id); if (el) obs.observe(el); });
+    // At the very bottom the last section may never reach the trigger line; treat it as active.
+    const onScroll = () => {
+      if (window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 4) setActive(ids[ids.length - 1]);
+    };
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => { obs.disconnect(); window.removeEventListener("scroll", onScroll); };
+  }, [ids]);
+  return active;
+}
 
 export default function MemoView({ record }: { record: MemoRecord }) {
   const [open, setOpen] = useState<Evidence | null>(null);
-  const evidence = new Map(record.evidence.map((e) => [e.id, e]));
+  const close = useCallback(() => setOpen(null), []);
+  const [chatOpen, setChatOpen] = useState(false);
+  const closeChat = useCallback(() => setChatOpen(false), []);
+  const evidence = useMemo(() => new Map(record.evidence.map((e) => [e.id, e])), [record]);
+  const ids = useMemo(() => SECTIONS.map((s) => s.id), []);
+  const active = useActiveSection(ids);
   const m = record.memo;
   const t = record.trace.totals;
   const rules = record.analysts.strategy?.rules ?? [];
+  const verdicts = record.verification.verdicts;
+  const supported = verdicts.filter((v) => v.verdict === "supported").length;
+  const passed = rules.filter((r) => r.result === "pass").length;
+  const sentiment = record.sentiment.mean;
 
-  const chip = (id: string) => (
-    <button key={id} className="chip" onClick={() => setOpen(evidence.get(id) ?? null)}>{id}</button>
-  );
+  const sources = (refs: string[]) =>
+    refs.length === 0 ? <span className="source-missing">No source</span> : refs.map((id) => (
+      <button key={id} type="button" className="source" onClick={() => setOpen(evidence.get(id) ?? null)}
+        disabled={!evidence.has(id)} title={evidence.get(id)?.title ?? "Source not available"}>
+        {evidence.get(id)?.kind === "news" ? "News" : evidence.get(id)?.kind === "filing" ? "Filing" : evidence.get(id)?.kind === "price" ? "Price" : "Financials"}
+        <span className="source-id">{id.split(":").slice(1).join(":")}</span>
+      </button>
+    ));
+
+  const jump = (id: string) => document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" });
 
   return (
-    <article className="memo">
-      <header className="memo-head">
+    <article className="memo reveal">
+      <header className="memo-hero">
         <div>
-          <h2>{record.ticker} <span className="muted">· {record.company}</span></h2>
-          <p className="muted">{record.strategy_name} strategy · as of {record.as_of}</p>
-        </div>
-        <div className="memo-scores">
-          <StanceBadge stance={m.stance} />
-          <span title="How strong and consistent the evidence is">{Math.round(m.confidence * 100)}% confidence</span>
-          <span title="Share of claims the verifier found supported by their cited sources">
-            {Math.round(record.faithfulness * 100)}% claims verified
-          </span>
+          <p className="memo-kicker">{record.strategy_name} strategy memo, as of {longDate(record.as_of)}</p>
+          <h1 className="memo-title"><span>{record.ticker}</span> {record.company}</h1>
         </div>
       </header>
 
-      {record.low_reliability && (
-        <div className="banner warn">Low reliability: more than 30% of this memo's claims could not be verified against sources. Treat with caution.</div>
-      )}
-      {record.gaps.length > 0 && <div className="banner info">Missing data: {record.gaps.join("; ")}</div>}
+      <nav className="memo-nav" aria-label="Memo sections">
+        {SECTIONS.map((s) => (
+          <button key={s.id} type="button" className={active === s.id ? "is-active" : ""} aria-current={active === s.id ? "true" : undefined}
+            onClick={() => jump(s.id)}>
+            {s.label}
+          </button>
+        ))}
+      </nav>
 
-      <section><h3>Thesis</h3><p>{m.thesis}</p></section>
-      <div className="two-col">
-        <section><h3>Bull case</h3><p>{m.bull_case}</p></section>
-        <section><h3>Bear case</h3><p>{m.bear_case}</p></section>
-      </div>
-      <section><h3>Risks</h3><ul>{m.risks.map((r, i) => <li key={i}>{r}</li>)}</ul></section>
+      <div className="memo-layout">
+        <div className="memo-main">
+          {record.low_reliability && (
+            <div className="alert alert-warning" role="note">
+              <AlertTriangle size={18} aria-hidden="true" />
+              <p>More than 30% of this memo's claims couldn't be matched to their sources. Treat its conclusions with caution.</p>
+            </div>
+          )}
+          {record.gaps.length > 0 && (
+            <div className="alert alert-info" role="note">
+              <Info size={18} aria-hidden="true" />
+              <p>Some data was unavailable, so confidence is capped at 50%: {record.gaps.join("; ")}.</p>
+            </div>
+          )}
 
-      <section>
-        <h3>Strategy fit</h3>
-        <p>{m.strategy_fit_summary}</p>
-        {rules.length > 0 && (
-          <table className="rules">
-            <tbody>
-              {rules.map((r, i) => (
-                <tr key={i}><td className={`rule-${r.result}`}>{r.result}</td><td>{r.rule}</td><td>{r.evidence_ids.map(chip)}</td></tr>
-              ))}
-            </tbody>
-          </table>
-        )}
-      </section>
+          <section id="summary" className="memo-section">
+            <h2 className="section-title">Thesis</h2>
+            <p className="prose-lead">{m.thesis}</p>
+            <div className="cases">
+              <div className="case case-bull"><h3>Bull case</h3><p className="prose">{m.bull_case}</p></div>
+              <div className="case case-bear"><h3>Bear case</h3><p className="prose">{m.bear_case}</p></div>
+            </div>
+            {m.risks.length > 0 && (
+              <>
+                <h3 className="sub-title">Key risks</h3>
+                <ul className="risks">{m.risks.map((r, i) => <li key={i}>{r}</li>)}</ul>
+              </>
+            )}
+          </section>
 
-      <div className="two-col">
-        <section><h3>Price (1 year)</h3><PriceChart data={record.price_series} /></section>
-        <section>
-          <h3>News sentiment{record.sentiment.mean !== null && ` (mean ${record.sentiment.mean.toFixed(2)})`}</h3>
-          <SentimentChart data={record.sentiment.trend} />
-        </section>
-      </div>
+          <section id="strategy" className="memo-section">
+            <div className="section-head">
+              <h2 className="section-title">Fit with the {record.strategy_name.toLowerCase()} strategy</h2>
+              {rules.length > 0 && <span className="section-count">{passed} of {rules.length} rules met</span>}
+            </div>
+            <p className="prose">{m.strategy_fit_summary}</p>
+            {rules.length > 0 && (
+              <ul className="rules">
+                {rules.map((r, i) => {
+                  const R = RULE[r.result];
+                  return (
+                    <li key={i} className={`rule rule-${r.result}`}>
+                      <R.icon size={18} aria-hidden="true" />
+                      <span className="rule-text"><span className="visually-hidden">{R.label}: </span>{r.rule}</span>
+                      <span className="rule-sources">{sources(r.evidence_ids)}</span>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </section>
 
-      <section>
-        <h3>Claims and sources</h3>
-        <ul className="claims">
-          {record.verification.verdicts.map((v) => (
-            <li key={v.index} className={`claim-${v.verdict}`} title={v.reason}>
-              <span className="verdict">{VERDICT_ICON[v.verdict]}</span> {v.text} {v.evidence_ids.map(chip)}
-            </li>
-          ))}
-        </ul>
-      </section>
+          <section id="market" className="memo-section">
+            <h2 className="section-title">Price and news</h2>
+            <div className="charts">
+              <figure className="panel"><figcaption>Price, past year</figcaption><PriceChart data={record.price_series} /></figure>
+              <figure className="panel"><figcaption>News sentiment by day</figcaption><SentimentChart data={record.sentiment.trend} /></figure>
+            </div>
+          </section>
 
-      {open && (
-        <aside className="evidence-panel">
-          <button className="close" onClick={() => setOpen(null)}>×</button>
-          <p className="muted">{open.id}{open.date ? ` · ${open.date}` : ""}</p>
-          <h4>{open.title}</h4>
-          <p className="evidence-content">{open.content}</p>
-          {open.url && /^https?:\/\//.test(open.url) && <a href={open.url} target="_blank" rel="noreferrer">Open source ↗</a>}
+          <section id="claims" className="memo-section">
+            <div className="section-head">
+              <h2 className="section-title">Claims and sources</h2>
+              <span className="section-count">{supported} of {verdicts.length} verified</span>
+            </div>
+            <p className="section-note">Each claim was checked against the source it cites. Select a source to read it.</p>
+            <ul className="claims">
+              {verdicts.map((v) => {
+                const V = VERDICT[v.verdict];
+                return (
+                  <li key={v.index} className={`claim claim-${v.verdict}`}>
+                    <V.icon size={18} aria-label={V.label} />
+                    <div>
+                      <p>{v.text}</p>
+                      {v.verdict !== "supported" && <p className="claim-reason">{v.reason}</p>}
+                    </div>
+                    <span className="claim-sources">{sources(v.evidence_ids)}</span>
+                  </li>
+                );
+              })}
+            </ul>
+          </section>
+
+          <footer className="memo-foot">
+            <p>{record.disclaimer}</p>
+          </footer>
+        </div>
+
+        <aside className="memo-aside" aria-label="Memo at a glance">
+          <div className="verdict-card">
+            <p className="verdict-label">Verdict</p>
+            <StanceBadge stance={m.stance} size="lg" />
+            <Meter label="Confidence" value={m.confidence} display={`${Math.round(m.confidence * 100)}%`} tone="brand" />
+            <Meter label="Claims verified" value={verdicts.length ? supported / verdicts.length : 0}
+              display={`${supported} of ${verdicts.length}`} tone={record.low_reliability ? "warn" : "bull"} />
+            <dl className="facts">
+              <div><dt>Strategy rules met</dt><dd>{rules.length ? `${passed} of ${rules.length}` : "None"}</dd></div>
+              <div><dt>News sentiment</dt><dd>{sentiment === null ? "No news" : `${sentiment > 0 ? "+" : ""}${sentiment.toFixed(2)}`}</dd></div>
+              <div><dt>Sources gathered</dt><dd>{record.evidence.length}</dd></div>
+            </dl>
+            <button type="button" className="btn btn-primary btn-block" onClick={() => setChatOpen(true)} aria-expanded={chatOpen}>
+              <MessageSquareText size={16} aria-hidden="true" /> Ask about this memo
+            </button>
+          </div>
+          <p className="run-meta">
+            Written in {Math.round(record.duration_s)}s with {t.llm_calls} model calls and {t.tool_calls} follow-up lookups,
+            about ${t.cost_usd.toFixed(2)} at list price.{record.over_target && " Took longer than the 2-minute target."}
+          </p>
         </aside>
-      )}
+      </div>
 
-      <footer className="memo-foot">
-        <p>{record.disclaimer}</p>
-        <p className="muted">
-          {record.duration_s}s · {t.llm_calls} model calls · {t.tool_calls} follow-up lookups ·
-          {" "}{(t.input_tokens + t.output_tokens).toLocaleString()} tokens · ~${t.cost_usd.toFixed(3)} at list price
-        </p>
-        {record.over_target && <p className="muted">Took longer than the 2-minute target.</p>}
-      </footer>
+      {!chatOpen && (
+        <button type="button" className="chat-fab" onClick={() => setChatOpen(true)}>
+          <MessageSquareText size={18} aria-hidden="true" /> Ask about this memo
+        </button>
+      )}
+      <MemoChat record={record} evidence={evidence} open={chatOpen} onClose={closeChat} onSource={setOpen} sourceOpen={open !== null} />
+      <EvidenceDrawer evidence={open} onClose={close} />
     </article>
   );
 }

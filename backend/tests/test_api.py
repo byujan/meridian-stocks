@@ -12,7 +12,9 @@ from app.api import app, get_llm
 def client(monkeypatch):
     install(monkeypatch)
     app.dependency_overrides[get_llm] = lambda: FakeLLM(default_responders())
-    yield TestClient(app)
+    c = TestClient(app)
+    assert c.post("/api/auth/register", json={"username": "tester", "password": "correct-horse"}).status_code == 200
+    yield c
     app.dependency_overrides.clear()
 
 
@@ -34,7 +36,8 @@ def test_research_stream_and_memo_endpoints(client):
     events = sse_events(r.text)
     assert events[0]["type"] == "step" and events[-1]["type"] == "memo"
     memo_id = events[-1]["memo_id"]
-    assert client.get("/api/memos").json()[0]["id"] == memo_id
+    listed = client.get("/api/memos").json()[0]
+    assert listed["id"] == memo_id and (listed["rules_met"], listed["rules_total"]) == (1, 1)
     assert client.get(f"/api/memos/{memo_id}").json()["ticker"] == "TEST"
     assert client.get(f"/api/sentiment/{memo_id}").json()["mean"] == 0.5
     assert client.get("/api/memos/missing").status_code == 404

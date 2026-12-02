@@ -20,7 +20,7 @@ export interface MemoRecord {
   trace: { totals: TraceTotals; tool_calls: { tool: string; input: Record<string, unknown> }[] };
   gaps: string[]; disclaimer: string; duration_s: number; over_target?: boolean;
 }
-export interface MemoSummary { id: string; ticker: string; strategy_id: string; as_of: string; created_at: string; stance: Stance | null; faithfulness: number | null }
+export interface MemoSummary { id: string; ticker: string; strategy_id: string; as_of: string; created_at: string; stance: Stance | null; faithfulness: number | null; rules_met?: number; rules_total?: number }
 export interface Strategy { id: string; name: string; description: string; rules: string[] }
 export interface Holding { ticker: string; shares: number | null }
 
@@ -32,11 +32,34 @@ export interface PortfolioRow {
   faithfulness?: number; low_reliability?: boolean; thesis?: string; error?: string;
 }
 export interface PortfolioSummaryEvent { type: "portfolio_summary"; summary: string; flagged: { ticker: string; reason: string }[] }
+export interface ChatTurn { role: "user" | "assistant"; content: string }
+export type ChatEvent =
+  | { type: "delta"; text: string }
+  | { type: "done"; citations: string[]; unknown_citations: string[] }
+  | { type: "error"; message: string };
 export type RunEvent = StepEvent | MemoEvent | ErrorEvent | PortfolioRow | PortfolioSummaryEvent;
 
+export const UNAUTHORIZED = "meridian:unauthorized";
+
 async function errorText(res: Response): Promise<string> {
+  // A 401 outside the auth endpoints means the session ended; the app shows the sign-in screen.
+  if (res.status === 401 && !new URL(res.url, location.origin).pathname.startsWith("/api/auth/")) {
+    window.dispatchEvent(new Event(UNAUTHORIZED));
+  }
   const text = await res.text();
-  try { return JSON.parse(text).detail ?? text; } catch { return text || res.statusText; }
+  try {
+    const detail = JSON.parse(text).detail;
+    if (Array.isArray(detail)) return detail.map((d: { msg?: string }) => d.msg ?? String(d)).join("; ");
+    return detail ?? text;
+  } catch { return text || res.statusText; }
+}
+
+export interface User { id: string; username: string; created_at: string }
+
+export async function postJSON<T>(path: string, body?: unknown): Promise<T> {
+  const res = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body ?? {}) });
+  if (!res.ok) throw new Error(await errorText(res));
+  return res.json();
 }
 
 export async function getJSON<T>(path: string): Promise<T> {
@@ -52,8 +75,8 @@ export async function putJSON<T>(path: string, body: unknown): Promise<T> {
 }
 
 /** POST and read a Server-Sent Events stream of `data: <json>` messages. */
-export async function streamEvents(path: string, body: unknown, onEvent: (e: RunEvent) => void): Promise<void> {
-  const res = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+export async function streamEvents<E = RunEvent>(path: string, body: unknown, onEvent: (e: E) => void, signal?: AbortSignal): Promise<void> {
+  const res = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal });
   if (!res.ok || !res.body) throw new Error(await errorText(res));
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
@@ -66,7 +89,21 @@ export async function streamEvents(path: string, body: unknown, onEvent: (e: Run
     buffer = messages.pop() ?? "";
     for (const msg of messages) {
       const data = msg.split(/\r?\n/).filter((l) => l.startsWith("data:")).map((l) => l.slice(5).trimStart()).join("\n");
-      if (data) onEvent(JSON.parse(data) as RunEvent);
+      if (data) onEvent(JSON.parse(data) as E);
     }
   }
+}
+
+/** Turn backend/exception text into a plain-language message plus the raw detail. */
+export function friendlyError(raw: string): { message: string; detail?: string } {
+  const r = raw.toLowerCase();
+  if (r.includes("authenticationerror") || r.includes("invalid user key") || r.includes("parley_api_key"))
+    return { message: "Meridian couldn't sign in to the AI service. Add a valid PARLEY_API_KEY to backend/.env and restart the backend.", detail: raw };
+  if (r.includes("ratelimit") || r.includes("429"))
+    return { message: "The AI service is rate-limiting requests. Wait a minute and try again.", detail: raw };
+  if (r.includes("runtimeout") || r.includes("exceeded"))
+    return { message: "This run took longer than five minutes and was stopped. Try again; cached data makes repeat runs faster.", detail: raw };
+  if (r.includes("failed to fetch") || r.includes("networkerror") || r.includes("econnrefused"))
+    return { message: "Meridian can't reach its backend. Make sure it's running on port 8000.", detail: raw };
+  return { message: raw };
 }

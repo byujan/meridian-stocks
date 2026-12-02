@@ -10,7 +10,8 @@ from .pipeline import run_research
 _DONE = object()
 
 
-def run_portfolio(tickers: list[str], strategy_id: str, as_of: str | None = None, *, llm: LLM) -> Iterator[dict]:
+def run_portfolio(tickers: list[str], strategy_id: str, as_of: str | None = None, *, llm: LLM,
+                  user_id: str | None = None) -> Iterator[dict]:
     if not tickers:
         yield {"type": "error", "message": "Portfolio is empty. Add holdings first."}
         return
@@ -19,7 +20,7 @@ def run_portfolio(tickers: list[str], strategy_id: str, as_of: str | None = None
 
     def worker(ticker: str) -> None:
         try:
-            for ev in run_research(ticker, strategy_id, as_of, llm=llm):
+            for ev in run_research(ticker, strategy_id, as_of, llm=llm, user_id=user_id):
                 events.put({**ev, "ticker": ticker})
         except Exception as exc:
             events.put({"type": "error", "message": f"{type(exc).__name__}: {exc}", "ticker": ticker})

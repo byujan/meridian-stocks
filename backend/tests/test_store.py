@@ -50,10 +50,11 @@ def test_memo_save_get_list():
 
 
 def test_holdings_replace_and_normalize():
-    store.set_holdings([{"ticker": " msft ", "shares": None}, {"ticker": "aapl", "shares": 10}])
-    assert store.get_holdings() == [{"ticker": "AAPL", "shares": 10.0}, {"ticker": "MSFT", "shares": None}]
-    store.set_holdings([])
-    assert store.get_holdings() == []
+    store.set_holdings("u1", [{"ticker": " msft ", "shares": None}, {"ticker": "aapl", "shares": 10}])
+    assert store.get_holdings("u1") == [{"ticker": "AAPL", "shares": 10.0}, {"ticker": "MSFT", "shares": None}]
+    assert store.get_holdings("u2") == []
+    store.set_holdings("u1", [])
+    assert store.get_holdings("u1") == []
 
 
 def test_strategy_upsert_keeps_order():

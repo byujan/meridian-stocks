@@ -3,13 +3,16 @@ from datetime import date
 from typing import Iterator
 
 import httpx
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from starlette.concurrency import iterate_in_threadpool
 
-from . import store, strategies
+from . import auth, store, strategies
+from .auth import current_user
+from .config import get_settings
+from .chat import ChatRequest, chat_stream
 from .data import edgar, prices
 from .llm import LLM, LLMError, ParleyLLM
 from .pipeline import run_research
@@ -77,18 +80,70 @@ class PortfolioRunRequest(BaseModel):
     as_of: date | None = None
 
 
+class Credentials(BaseModel):
+    username: str = Field(min_length=3, max_length=32, pattern=r"^[A-Za-z0-9_.-]+$")
+    password: str = Field(min_length=8, max_length=256)
+
+
+class LoginBody(BaseModel):
+    username: str = Field(min_length=1, max_length=64)
+    password: str = Field(min_length=1, max_length=256)
+
+
+User = dict
+
+
 @app.get("/api/health")
 def health():
     return {"ok": True}
 
 
+# --- auth -------------------------------------------------------------------
+@app.get("/api/auth/status")
+def auth_status():
+    has_users = store.count_users() > 0
+    return {"has_users": has_users, "signup_allowed": get_settings().allow_signup or not has_users}
+
+
+@app.post("/api/auth/register")
+def register(body: Credentials, response: Response):
+    if store.count_users() > 0 and not get_settings().allow_signup:
+        raise HTTPException(403, "New accounts are turned off on this server.")
+    if store.get_user_by_name(body.username):
+        raise HTTPException(409, "That username is taken.")
+    user = store.create_user(body.username, auth.hash_password(body.password))
+    auth.start_session(response, user["id"])
+    return user
+
+
+@app.post("/api/auth/login")
+def login(body: LoginBody, response: Response):
+    user = auth.authenticate(body.username, body.password)
+    auth.start_session(response, user["id"])
+    return user
+
+
+@app.post("/api/auth/logout")
+def logout(request: Request, response: Response):
+    auth.end_session(request, response)
+    return {"ok": True}
+
+
+@app.get("/api/auth/me")
+def me(user: User = Depends(current_user)):
+    return user
+
+
+# --- app (every route below requires a signed-in user) ----------------------
+
+
 @app.get("/api/strategies")
-def list_strategies():
+def list_strategies(user: User = Depends(current_user)):
     return strategies.list_strategies()
 
 
 @app.put("/api/strategies/{sid}")
-def update_strategy(sid: str, body: StrategyUpdate):
+def update_strategy(sid: str, body: StrategyUpdate, user: User = Depends(current_user)):
     s = strategies.update_strategy(sid, body.rules, body.description)
     if s is None:
         raise HTTPException(404, "Unknown strategy")
@@ -96,32 +151,37 @@ def update_strategy(sid: str, body: StrategyUpdate):
 
 
 @app.post("/api/research")
-def research(req: ResearchRequest, llm: LLM = Depends(get_llm)):
+def research(req: ResearchRequest, user: User = Depends(current_user), llm: LLM = Depends(get_llm)):
     as_of = _check_run_args(req.strategy_id, req.as_of)
     ticker = _check_ticker(req.ticker)
-    return _sse(run_research(ticker, req.strategy_id, as_of, llm=llm))
+    return _sse(run_research(ticker, req.strategy_id, as_of, llm=llm, user_id=user["id"]))
 
 
 @app.get("/api/memos")
-def list_memos():
-    return store.list_memos()
+def list_memos(user: User = Depends(current_user)):
+    return store.list_memos(user["id"])
 
 
 @app.get("/api/memos/{memo_id}")
-def get_memo(memo_id: str):
-    rec = store.get_memo(memo_id)
+def get_memo(memo_id: str, user: User = Depends(current_user)):
+    rec = store.get_memo(memo_id, user["id"])
     if rec is None:
         raise HTTPException(404, "Memo not found")
     return rec
 
 
+@app.post("/api/memos/{memo_id}/chat")
+def memo_chat(memo_id: str, req: ChatRequest, user: User = Depends(current_user), llm: LLM = Depends(get_llm)):
+    return _sse(chat_stream(get_memo(memo_id, user), req.messages, llm))
+
+
 @app.get("/api/sentiment/{memo_id}")
-def get_sentiment(memo_id: str):
-    return get_memo(memo_id)["sentiment"]
+def get_sentiment(memo_id: str, user: User = Depends(current_user)):
+    return get_memo(memo_id, user)["sentiment"]
 
 
 @app.get("/api/prices/{ticker}")
-def get_prices(ticker: str, as_of: date | None = None):
+def get_prices(ticker: str, as_of: date | None = None, user: User = Depends(current_user)):
     try:
         return prices.get_price_history(_check_ticker(ticker), (as_of or date.today()).isoformat())
     except ValueError as exc:
@@ -129,12 +189,12 @@ def get_prices(ticker: str, as_of: date | None = None):
 
 
 @app.get("/api/portfolio")
-def get_portfolio():
-    return {"holdings": store.get_holdings()}
+def get_portfolio(user: User = Depends(current_user)):
+    return {"holdings": store.get_holdings(user["id"])}
 
 
 @app.put("/api/portfolio")
-def put_portfolio(body: PortfolioBody):
+def put_portfolio(body: PortfolioBody, user: User = Depends(current_user)):
     unknown = []
     for h in body.holdings:
         try:
@@ -143,14 +203,14 @@ def put_portfolio(body: PortfolioBody):
             unknown.append(h.ticker)
     if unknown:
         raise HTTPException(400, f"Unknown tickers: {', '.join(unknown)}")
-    store.set_holdings([h.model_dump() for h in body.holdings])
-    return get_portfolio()
+    store.set_holdings(user["id"], [h.model_dump() for h in body.holdings])
+    return get_portfolio(user)
 
 
 @app.post("/api/portfolio/run")
-def portfolio_run(req: PortfolioRunRequest, llm: LLM = Depends(get_llm)):
+def portfolio_run(req: PortfolioRunRequest, user: User = Depends(current_user), llm: LLM = Depends(get_llm)):
     as_of = _check_run_args(req.strategy_id, req.as_of)
-    tickers = [h["ticker"] for h in store.get_holdings()]
+    tickers = [h["ticker"] for h in store.get_holdings(user["id"])]
     if not tickers:
         raise HTTPException(400, "Portfolio is empty. Add holdings first.")
-    return _sse(run_portfolio(tickers, req.strategy_id, as_of, llm=llm))
+    return _sse(run_portfolio(tickers, req.strategy_id, as_of, llm=llm, user_id=user["id"]))

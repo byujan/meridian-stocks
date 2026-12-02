@@ -16,3 +16,4 @@ eval/data/
 # superpowers working files
 .superpowers/
 .claude/
+*.tsbuildinfo

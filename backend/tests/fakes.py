@@ -28,6 +28,10 @@ class FakeLLM:
                 on_tool_call(name, args)
         return self.responders[final_schema.__name__](user)
 
+    def stream_text(self, *, step, model, system, messages, trace, max_tokens=2048):
+        self.calls.append({"step": step, "model": model, "system": system, "messages": messages})
+        yield from getattr(self, "chat_chunks", ["Revenue grew ", "20% [fund:revenue_growth_yoy] ", "per [made:up]."])
+
 
 def sentiment_responder(user):
     ids = re.findall(r"^\[([^\]]+)\]", user, flags=re.M)

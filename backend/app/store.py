@@ -15,6 +15,16 @@ CREATE TABLE IF NOT EXISTS memos (
 );
 CREATE TABLE IF NOT EXISTS holdings (ticker TEXT PRIMARY KEY, shares REAL);
 CREATE TABLE IF NOT EXISTS strategies (id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL, rules TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS users (
+    id TEXT PRIMARY KEY, username TEXT NOT NULL UNIQUE COLLATE NOCASE, password_hash TEXT NOT NULL, created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sessions (
+    token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at TEXT NOT NULL, expires_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS user_holdings (
+    user_id TEXT NOT NULL, ticker TEXT NOT NULL, shares REAL, PRIMARY KEY (user_id, ticker)
+);
 """
 
 
@@ -30,10 +40,18 @@ def connect() -> Iterator[sqlite3.Connection]:
     conn.row_factory = sqlite3.Row
     try:
         conn.executescript(SCHEMA)
+        _migrate(conn)
         yield conn
         conn.commit()
     finally:
         conn.close()
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    """Older databases have memos without an owner column."""
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(memos)")}
+    if "user_id" not in cols:
+        conn.execute("ALTER TABLE memos ADD COLUMN user_id TEXT")
 
 
 # --- tool cache -------------------------------------------------------------
@@ -52,52 +70,112 @@ def cache_set(key: str, value: Any) -> None:
 
 
 # --- memos ------------------------------------------------------------------
-def save_memo(record: dict) -> str:
+def save_memo(record: dict, user_id: str | None = None) -> str:
     record = dict(record)
     record.setdefault("id", uuid.uuid4().hex[:12])
     record.setdefault("created_at", _now())
     with connect() as c:
         c.execute(
-            "INSERT OR REPLACE INTO memos (id, ticker, strategy_id, as_of, created_at, stance, faithfulness, record)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT OR REPLACE INTO memos (id, ticker, strategy_id, as_of, created_at, stance, faithfulness, record, user_id)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 record["id"], record["ticker"], record["strategy_id"], record["as_of"], record["created_at"],
-                record.get("stance"), record.get("faithfulness"), json.dumps(record),
+                record.get("stance"), record.get("faithfulness"), json.dumps(record), user_id,
             ),
         )
     return record["id"]
 
 
-def get_memo(memo_id: str) -> dict | None:
+def get_memo(memo_id: str, user_id: str | None = None) -> dict | None:
+    """With user_id, returns the memo only if that user owns it. Without, any memo (CLI and evals)."""
     with connect() as c:
-        row = c.execute("SELECT record FROM memos WHERE id = ?", (memo_id,)).fetchone()
+        if user_id is None:
+            row = c.execute("SELECT record FROM memos WHERE id = ?", (memo_id,)).fetchone()
+        else:
+            row = c.execute("SELECT record FROM memos WHERE id = ? AND user_id = ?", (memo_id, user_id)).fetchone()
     return json.loads(row["record"]) if row else None
 
 
-def list_memos(limit: int = 50) -> list[dict]:
+def list_memos(user_id: str | None = None, limit: int = 50) -> list[dict]:
+    where, args = ("WHERE user_id = ?", (user_id, limit)) if user_id is not None else ("", (limit,))
     with connect() as c:
         rows = c.execute(
-            "SELECT id, ticker, strategy_id, as_of, created_at, stance, faithfulness FROM memos"
-            " ORDER BY created_at DESC, rowid DESC LIMIT ?",
-            (limit,),
+            "SELECT id, ticker, strategy_id, as_of, created_at, stance, faithfulness, record FROM memos"
+            f" {where} ORDER BY created_at DESC, rowid DESC LIMIT ?",
+            args,
         ).fetchall()
-    return [dict(r) for r in rows]
+    out = []
+    for r in rows:
+        row = dict(r)
+        rules = ((json.loads(row.pop("record")).get("analysts") or {}).get("strategy") or {}).get("rules") or []
+        row["rules_met"] = sum(1 for x in rules if x.get("result") == "pass")
+        row["rules_total"] = len(rules)
+        out.append(row)
+    return out
 
 
 # --- holdings ---------------------------------------------------------------
-def get_holdings() -> list[dict]:
+def get_holdings(user_id: str) -> list[dict]:
     with connect() as c:
-        rows = c.execute("SELECT ticker, shares FROM holdings ORDER BY ticker").fetchall()
+        rows = c.execute("SELECT ticker, shares FROM user_holdings WHERE user_id = ? ORDER BY ticker", (user_id,)).fetchall()
     return [{"ticker": r["ticker"], "shares": r["shares"]} for r in rows]
 
 
-def set_holdings(holdings: list[dict]) -> None:
+def set_holdings(user_id: str, holdings: list[dict]) -> None:
     with connect() as c:
-        c.execute("DELETE FROM holdings")
+        c.execute("DELETE FROM user_holdings WHERE user_id = ?", (user_id,))
         for h in holdings:
             ticker = h["ticker"].strip().upper()
             shares = float(h["shares"]) if h.get("shares") is not None else None
-            c.execute("INSERT OR REPLACE INTO holdings (ticker, shares) VALUES (?, ?)", (ticker, shares))
+            c.execute("INSERT OR REPLACE INTO user_holdings (user_id, ticker, shares) VALUES (?, ?, ?)",
+                      (user_id, ticker, shares))
+
+
+# --- users and sessions -----------------------------------------------------
+def count_users() -> int:
+    with connect() as c:
+        return c.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+
+
+def create_user(username: str, password_hash: str) -> dict:
+    """Creates a user. The first account also claims data saved before accounts existed."""
+    user = {"id": uuid.uuid4().hex[:16], "username": username, "created_at": _now()}
+    with connect() as c:
+        first = c.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 0
+        c.execute("INSERT INTO users (id, username, password_hash, created_at) VALUES (?, ?, ?, ?)",
+                  (user["id"], username, password_hash, user["created_at"]))
+        if first:
+            c.execute("UPDATE memos SET user_id = ? WHERE user_id IS NULL", (user["id"],))
+            c.execute("INSERT OR IGNORE INTO user_holdings (user_id, ticker, shares) SELECT ?, ticker, shares FROM holdings",
+                      (user["id"],))
+            c.execute("DELETE FROM holdings")
+    return user
+
+
+def get_user_by_name(username: str) -> dict | None:
+    with connect() as c:
+        row = c.execute("SELECT * FROM users WHERE username = ?", (username,)).fetchone()
+    return dict(row) if row else None
+
+
+def create_session(token_hash: str, user_id: str, expires_at: str) -> None:
+    with connect() as c:
+        c.execute("DELETE FROM sessions WHERE expires_at < ?", (_now(),))
+        c.execute("INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)",
+                  (token_hash, user_id, _now(), expires_at))
+
+
+def get_session_user(token_hash: str) -> dict | None:
+    with connect() as c:
+        row = c.execute(
+            "SELECT u.id, u.username, u.created_at FROM sessions s JOIN users u ON u.id = s.user_id"
+            " WHERE s.token_hash = ? AND s.expires_at > ?", (token_hash, _now())).fetchone()
+    return dict(row) if row else None
+
+
+def delete_session(token_hash: str) -> None:
+    with connect() as c:
+        c.execute("DELETE FROM sessions WHERE token_hash = ?", (token_hash,))
 
 
 # --- strategies -------------------------------------------------------------

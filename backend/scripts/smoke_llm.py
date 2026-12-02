@@ -1,16 +1,16 @@
-"""Check Parley access and confirm model IDs.
+"""Check model access (Anthropic API or Parley) and confirm model IDs.
 
 Usage (from backend/): uv run python scripts/smoke_llm.py
 """
-import anthropic
-
 from app.config import get_settings
+from app.llm import LLMError, make_client
 
 s = get_settings()
-if not s.parley_api_key:
-    raise SystemExit("PARLEY_API_KEY is missing from backend/.env")
-
-client = anthropic.Anthropic(api_key=s.parley_api_key, base_url=s.parley_base_url)
+try:
+    client = make_client(s)
+except LLMError as exc:
+    raise SystemExit(str(exc))
+print("Using", "Anthropic API" if s.anthropic_api_key else f"Parley ({s.parley_base_url})")
 
 try:
     print("Models offered:", [m.id for m in client.models.list(limit=100).data])

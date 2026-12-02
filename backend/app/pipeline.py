@@ -30,7 +30,7 @@ def _step(name: str, status: str, detail: str = "") -> dict:
 
 
 def run_research(ticker: str, strategy_id: str, as_of: str | None = None, *, llm: LLM,
-                 save: bool = True) -> Iterator[dict]:
+                 save: bool = True, user_id: str | None = None) -> Iterator[dict]:
     s = get_settings()
     t0 = time.monotonic()
     as_of = as_of or date.today().isoformat()
@@ -119,7 +119,7 @@ def run_research(ticker: str, strategy_id: str, as_of: str | None = None, *, llm
             "over_target": duration_s > s.target_run_s,
         }
         if save:
-            store.save_memo(record)
+            store.save_memo(record, user_id)
         yield {"type": "memo", "memo_id": record["id"], "record": record}
     except UnknownTicker as exc:
         yield {"type": "error", "message": str(exc)}

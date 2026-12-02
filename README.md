@@ -42,6 +42,8 @@ CLI: `cd backend && uv run python -m app.cli AAPL --strategy value --as-of 2026-
 - **Research:** a ticker plus a strategy (and an optional past as-of date) gives a live agent trace and a memo with stance, confidence, bull/bear case, a strategy-rule checklist, charts and clickable sources.
 - **Portfolio:** enter holdings and research them all (2 at a time) to get a table of stances plus a summary of flagged holdings.
 - **Strategies:** edit the plain-English rules the Strategy Fit analyst checks.
+- **Ask about a memo:** chat with any memo; answers come only from that memo's sources and cite them.
+- **Accounts:** sign in with a local username and password. Each account has its own memos, chats and holdings; strategies are shared. The first account created also receives any memos and holdings saved before accounts existed. Set `ALLOW_SIGNUP=false` in `backend/.env` to stop new sign-ups (the first account can always be created).
 
 ## Evaluation (`eval/`, run from `backend/` with `uv run --group eval python ../eval/<script>.py`)
 
@@ -67,4 +69,5 @@ Scripts: `run_sentiment.py`, `run_backtest.py` (resumable), `leakage_probe.py`, 
 - Runs target 2 minutes; a hard 5-minute cap is checked between pipeline stages, and slower runs are flagged, not discarded.
 - Backtest confidence intervals are cluster-bootstrapped over only 4 as-of dates, so they are coarse.
 - The faithfulness comparison mixes two judgments (our claims against cited sources, and the plain-LLM baseline against ground truth). Both like-for-like rates are reported.
+- Accounts are built for running on your own machine: passwords are scrypt-hashed and sessions use HttpOnly cookies, but there is no password reset, and a public deployment would also need HTTPS (`COOKIE_SECURE=true`).
 - Not investment advice.
