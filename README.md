@@ -22,21 +22,45 @@ React (Vite) ──SSE──► FastAPI ──► pipeline:
 
 ## Setup
 
-Requirements: Python 3.13 + [uv](https://docs.astral.sh/uv/), Node 26 (tested).
+Requirements: Python 3.13 with [uv](https://docs.astral.sh/uv/), and Node (tested on 26).
+
+**1. Clone the repo**
+
+```bash
+git clone https://github.com/byujan/meridian-stocks.git
+cd meridian-stocks
+```
+
+**2. Configure the backend.** Copy the example settings, then edit `backend/.env`:
 
 ```bash
 cd backend
-cp .env.example .env        # add PARLEY_API_KEY, FINNHUB_API_KEY (free), SEC_USER_AGENT
+cp .env.example .env
+```
+
+- A model key: `ANTHROPIC_API_KEY` (your own Anthropic key) or `PARLEY_API_KEY` (MIT Parley). One is enough; the Anthropic key wins if both are set.
+- `FINNHUB_API_KEY`: a free key from [finnhub.io](https://finnhub.io/register), for news.
+- `SEC_USER_AGENT`: your name and email. The SEC asks for this; no key is needed.
+- Kalshi market data needs no key.
+
+`backend/.env` is gitignored; never commit it.
+
+**3. Start the backend** (from `backend/`):
+
+```bash
 uv sync
-uv run pytest -q
+uv run pytest -q            # optional: 111 tests, no keys or network needed
 uv run uvicorn app.api:app --port 8000
 ```
 
+**4. Start the frontend** in a second terminal (from `frontend/`):
+
 ```bash
-cd frontend
 npm install
 npm run dev                 # http://localhost:5173
 ```
+
+**5. Open http://localhost:5173 and create an account.** Memos, holdings and reviews are stored in a local SQLite database (`backend/app.db`, gitignored), so each person starts with their own empty workspace.
 
 CLI: `cd backend && uv run python -m app.cli AAPL --strategy value --as-of 2026-06-15`
 
