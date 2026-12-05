@@ -6,10 +6,12 @@ from .schemas import AnalystReport
 
 ANALYST_KEYS = ("news", "fundamentals", "strategy")
 TITLES = {"news": "News & Sentiment", "fundamentals": "Fundamentals", "strategy": "Strategy Fit"}
-KINDS = {"news": ["news"], "fundamentals": ["fundamental", "price", "filing"], "strategy": ["fundamental", "price", "news"]}
+KINDS = {"news": ["news", "market"], "fundamentals": ["fundamental", "price", "filing"], "strategy": ["fundamental", "price", "news"]}
 FOCUS = {
     "news": "Identify the 3-6 most important recent developments, what they mean for the business, and how "
-            "sentiment is trending. Ignore items that are not really about this company.",
+            "sentiment is trending. Ignore items that are not really about this company. If prediction-market "
+            "odds are given (market:...), say what traders expect for the economy and for the company, and how "
+            "that bears on the stock; they are traders' expectations, not facts.",
     "fundamentals": "Assess financial health, growth, profitability and valuation from the reported figures and "
                     "price data. Compare the latest quarter and trailing twelve months with the last fiscal year to "
                     "say whether results are improving or slowing, and use the five-year history for the trend. "

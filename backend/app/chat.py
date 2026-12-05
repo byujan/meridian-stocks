@@ -22,6 +22,9 @@ Rules:
   if useful, say what data would answer it. Never fill gaps from general knowledge about the company.
 - Cite every factual statement with the source ID in square brackets, exactly as written, e.g. [news:3] or
   [fund:pe_ratio]. Cite only IDs that appear in the sources list.
+- The material covers the whole memo page: the memo, its Financials tab (reported figures and an AI analysis
+  of them), prediction-market odds from Kalshi (traders' bets, not facts) and, if any, the portfolio review the
+  memo is part of.
 - Some memo claims failed the fact-check; if you rely on one, say it was not supported by its source.
 - This is research, not personal financial advice. Don't tell the user to buy, sell, or size a position;
   explain the evidence and the memo's reasoning instead.
@@ -41,7 +44,9 @@ def _bullets(items) -> str:
     return "\n".join(f"- {x}" for x in items) or "- (none)"
 
 
-def build_context(rec: dict) -> str:
+def build_context(rec: dict, extra_sources: list[dict] | None = None, review: dict | None = None) -> str:
+    """Everything the user can see on the memo page: the memo, its analyst reports and fact-check, the
+    Financials tab (figures and AI analysis), market odds, and the portfolio review it belongs to."""
     m = rec["memo"]
     parts = [
         f"# Memo: {rec['ticker']} ({rec.get('company', '')}), {rec['strategy_name']} strategy, as of {rec['as_of']}",
@@ -68,26 +73,45 @@ def build_context(rec: dict) -> str:
         parts.append("## Fact-check of the memo's claims\n" + "\n".join(
             f"- {v['verdict'].upper()}: {v['text']}" + (f" ({v['reason']})" if v["verdict"] != "supported" else "")
             for v in verdicts))
+    if (fa := rec.get("financial_analysis")) and fa.get("text"):
+        parts.append("## AI analysis of the reported financials (shown on the memo's Financials tab)\n" + fa["text"])
+    markets = rec.get("markets") or {}
+    if not (markets.get("macro") or markets.get("company")):
+        parts.append("Prediction-market odds: none for this memo"
+                     + (f" ({markets['note']})" if markets.get("note") else " (it was written before odds were added)") + ".")
+    if review:
+        rows = "\n".join(f"- {r['ticker']}: {r.get('stance') or 'failed'}"
+                         + (f" ({r['confidence']:.0%} confidence)" if r.get("confidence") is not None else "")
+                         for r in review.get("rows", []))
+        summary = (review.get("summary") or {}).get("summary", "")
+        parts.append(f"## Portfolio review this memo belongs to ({review.get('strategy_id')} strategy, "
+                     f"{review.get('created_at', '')[:10]})\nHoldings:\n{rows}\nReview summary: {summary}")
     sentiment = rec.get("sentiment", {}).get("mean")
     parts.append(f"News sentiment (relevance-weighted mean, -1 to +1): "
                  f"{'no news' if sentiment is None else f'{sentiment:+.2f}'}")
     parts.append("# Sources\n\n" + "\n\n".join(
         f"[{e['id']}]" + (f" ({e['date']})" if e.get("date") else "") + f" {e['title']}\n{e['content']}"
-        for e in rec["evidence"]))
+        for e in all_sources(rec, extra_sources)))
     return "\n\n".join(parts)
 
 
-def chat_stream(rec: dict, messages: list[ChatMessage], llm: LLM) -> Iterator[dict]:
+def all_sources(rec: dict, extra: list[dict] | None) -> list[dict]:
+    ids = {e["id"] for e in rec["evidence"]}
+    return rec["evidence"] + [e for e in extra or [] if e["id"] not in ids]
+
+
+def chat_stream(rec: dict, messages: list[ChatMessage], llm: LLM, extra_sources: list[dict] | None = None,
+                review: dict | None = None) -> Iterator[dict]:
     """Yields {"type": "delta", "text"} events, then {"type": "done", "citations": [...] } or an error."""
     if messages[-1].role != "user":
         yield {"type": "error", "message": "The last message must be from the user."}
         return
-    known = {e["id"] for e in rec["evidence"]}
+    known = {e["id"] for e in all_sources(rec, extra_sources)}
     trace, text = Trace(), []
     try:
         for chunk in llm.stream_text(
             step="chat", model=get_settings().strong_model, trace=trace,
-            system=[INSTRUCTIONS, build_context(rec)],
+            system=[INSTRUCTIONS, build_context(rec, extra_sources, review)],
             messages=[m.model_dump() for m in messages],
         ):
             text.append(chunk)

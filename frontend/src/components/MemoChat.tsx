@@ -1,52 +1,21 @@
-import { Fragment, useCallback, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
+import Rich from "./Rich";
 import { ArrowUp, MessageSquareText, RotateCcw, Square, X } from "lucide-react";
 import { friendlyError, streamEvents, type ChatEvent, type ChatTurn, type Evidence, type MemoRecord } from "../api";
 
 interface Turn extends ChatTurn { error?: string; pending?: boolean }
 
-const KIND = { news: "News", filing: "Filing", price: "Price", fundamental: "Financials" } as Record<string, string>;
-const INLINE = /(\*\*[^*\n]+\*\*|\[[a-z]+:[^\]\s]+\])/g;
 
 function suggestions(r: MemoRecord): string[] {
   const failed = r.verification.verdicts.some((v) => v.verdict !== "supported");
+  const odds = !!r.markets && (r.markets.macro.length > 0 || r.markets.company.length > 0);
   return [
     `Why is the verdict ${r.memo.stance.toLowerCase()}?`,
-    "What would have to change for the verdict to flip?",
-    failed ? "Which claims didn't hold up in the fact-check?" : "What are the biggest risks?",
-    r.evidence.some((e) => e.kind === "news") ? "What is the recent news saying?" : "What did the latest filing say?",
+    "How have revenue and margins changed over the last few years?",
+    odds ? "What are prediction markets expecting, and how does it affect this stock?"
+      : failed ? "Which claims didn't hold up in the fact-check?" : "What are the biggest risks?",
+    r.portfolio_run_id ? "How does this holding compare with the rest of the portfolio?" : "What would have to change for the verdict to flip?",
   ];
-}
-
-/** Light formatting for model replies: paragraphs, bullet lists, **bold**, and [source:id] citations. */
-function Rich({ text, evidence, onSource }: { text: string; evidence: Map<string, Evidence>; onSource: (e: Evidence) => void }) {
-  const inline = (s: string, key: string): ReactNode[] =>
-    s.split(INLINE).map((part, i) => {
-      const k = `${key}-${i}`;
-      if (part.startsWith("**") && part.endsWith("**") && part.length > 4) return <strong key={k}>{part.slice(2, -2)}</strong>;
-      const cite = /^\[([a-z]+:[^\]\s]+)\]$/.exec(part);
-      if (cite) {
-        const ev = evidence.get(cite[1]);
-        return ev ? (
-          <button key={k} type="button" className="source source-inline" onClick={() => onSource(ev)} title={ev.title}>
-            {KIND[ev.kind] ?? "Source"}
-          </button>
-        ) : <span key={k} className="source-missing" title="Not one of this memo's sources">unverified source</span>;
-      }
-      return <Fragment key={k}>{part}</Fragment>;
-    });
-
-  return (
-    <>
-      {text.split(/\n{2,}/).map((block, b) => {
-        const lines = block.split("\n").filter((l) => l.trim());
-        if (lines.length && lines.every((l) => /^\s*([-*•]|\d+\.)\s+/.test(l))) {
-          const Tag = /^\s*\d+\./.test(lines[0]) ? "ol" : "ul";
-          return <Tag key={b}>{lines.map((l, i) => <li key={i}>{inline(l.replace(/^\s*([-*•]|\d+\.)\s+/, ""), `${b}-${i}`)}</li>)}</Tag>;
-        }
-        return <p key={b}>{lines.map((l, i) => <Fragment key={i}>{i > 0 && <br />}{inline(l, `${b}-${i}`)}</Fragment>)}</p>;
-      })}
-    </>
-  );
 }
 
 export default function MemoChat({ record, evidence, open, onClose, onSource, sourceOpen }: {
@@ -118,7 +87,7 @@ export default function MemoChat({ record, evidence, open, onClose, onSource, so
       <header className="chat-head">
         <div>
           <h2 id="chat-title">Ask about {record.ticker}</h2>
-          <p>Answers come only from this memo and its {record.evidence.length} sources.</p>
+          <p>Answers come only from this memo, its financials and its {evidence.size} sources.</p>
         </div>
         <div className="chat-head-actions">
           {turns.length > 0 && !busy && (
@@ -134,7 +103,7 @@ export default function MemoChat({ record, evidence, open, onClose, onSource, so
         {turns.length === 0 ? (
           <div className="chat-empty">
             <MessageSquareText size={22} aria-hidden="true" />
-            <p>Ask why the memo landed where it did, what would change it, or what a source actually says.</p>
+            <p>Ask about the verdict, the financials, market odds, or what a source actually says.</p>
             <div className="chat-suggestions">
               {suggestions(record).map((s) => (
                 <button key={s} type="button" onClick={() => send(s)}>{s}</button>

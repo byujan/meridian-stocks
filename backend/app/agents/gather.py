@@ -1,7 +1,8 @@
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 from dataclasses import dataclass, field
 
-from ..data import edgar, news, prices
+from ..data import edgar, kalshi, news, prices
 from ..evidence import Evidence, EvidenceStore
 
 
@@ -17,6 +18,7 @@ class GatherResult:
     fundamentals: dict | None = None
     filings: dict[str, str] = field(default_factory=dict)
     gaps: list[str] = field(default_factory=list)
+    markets: dict | None = None  # Kalshi odds, live memos only (see data/kalshi.py)
 
 
 def _pct(x):
@@ -179,6 +181,8 @@ def gather(ticker: str, as_of: str, evidence: EvidenceStore) -> GatherResult:
     except Exception as exc:
         g.gaps.append(f"news ({type(exc).__name__}: {exc})")
 
+    _add_markets(g, as_of, evidence)
+
     try:
         listed = edgar.list_filings(g.ticker, as_of)
         for f in listed:
@@ -193,6 +197,27 @@ def gather(ticker: str, as_of: str, evidence: EvidenceStore) -> GatherResult:
     _add_filing_sections(g, listed, evidence)
 
     return g
+
+
+def _add_markets(g: GatherResult, as_of: str, evidence: EvidenceStore) -> None:
+    """Prediction-market odds as evidence. Optional context: a memo dated in the past, or Kalshi being
+    unreachable, leaves them out without counting as a data gap (gaps cap the memo's confidence)."""
+    if not kalshi.is_live(as_of):
+        g.markets = {"note": "Prediction-market odds are only available for memos dated today.", "macro": [], "company": []}
+        return
+    try:
+        hour = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H")
+        ctx = kalshi.get_market_context(g.ticker, g.company, as_of, hour)
+        items = [(e, Evidence(id=f"market:{e['event'].lower()}", kind="market", title=e["title"], date=as_of,
+                              content=kalshi.describe(e, ctx["as_of_time"]),
+                              url=f"https://kalshi.com/markets/{e['series'].lower()}"))
+                 for group in ("macro", "company") for e in ctx[group]]
+    except Exception as exc:  # market odds are optional context; never fail the memo over them
+        g.markets = {"note": f"Kalshi was unavailable ({type(exc).__name__}).", "macro": [], "company": []}
+        return
+    for e, ev in items:
+        e["evidence_id"] = evidence.add(ev)
+    g.markets = ctx
 
 
 def _add_filing_sections(g: GatherResult, listed: list[dict], evidence: EvidenceStore) -> None:

@@ -13,6 +13,7 @@ from . import auth, jobs, store, strategies
 from .auth import current_user
 from .config import get_settings
 from .chat import ChatRequest, chat_stream
+from .financials import analysis_stream, financial_sources
 from .data import edgar, prices
 from .llm import LLM, LLMError, ParleyLLM
 from .pipeline import run_research
@@ -180,7 +181,42 @@ def get_memo(memo_id: str, user: User = Depends(current_user)):
 
 @app.post("/api/memos/{memo_id}/chat")
 def memo_chat(memo_id: str, req: ChatRequest, user: User = Depends(current_user), llm: LLM = Depends(get_llm)):
-    return _sse(chat_stream(get_memo(memo_id, user), req.messages, llm))
+    rec = get_memo(memo_id, user)
+    review = store.get_portfolio_run(rec["portfolio_run_id"], user["id"]) if rec.get("portfolio_run_id") else None
+    return _sse(chat_stream(rec, req.messages, llm, _sources_or_none(rec), review))
+
+
+def _sources_or_none(rec: dict) -> list[dict]:
+    try:
+        return financial_sources(rec)
+    except Exception:  # SEC unreachable: the chat still works from the memo itself
+        return []
+
+
+@app.get("/api/memos/{memo_id}/financials")
+def memo_financials(memo_id: str, user: User = Depends(current_user)):
+    """The Financials tab: SEC figures and filings as of the memo date, plus the same figures as citable sources."""
+    rec = get_memo(memo_id, user)
+    try:
+        return {"fundamentals": edgar.get_fundamentals(rec["ticker"], rec["as_of"]),
+                "filings": edgar.list_filings(rec["ticker"], rec["as_of"], forms=("10-K", "10-Q", "8-K"), limit=12),
+                "sources": financial_sources(rec)}
+    except httpx.HTTPError as exc:
+        raise HTTPException(502, f"SEC data unavailable: {exc}") from exc
+
+
+@app.post("/api/memos/{memo_id}/financials/analysis")
+def memo_financial_analysis(memo_id: str, user: User = Depends(current_user), llm: LLM = Depends(get_llm)):
+    """Write (or rewrite) the AI analysis of the financials. It runs as a background job, so it is finished
+    and saved even if the page is left; a request while one is running joins it."""
+    rec = get_memo(memo_id, user)
+    running = next((r for r in jobs.list_for(user["id"])
+                    if r.kind == "analysis" and r.params.get("memo_id") == memo_id and r.status == "running"), None)
+    if running:
+        return _follow(running)
+    run = jobs.start(user["id"], "analysis", {"memo_id": memo_id, "ticker": rec["ticker"]},
+                     analysis_stream(rec, llm, _sources_or_none(rec)))
+    return _follow(run)
 
 
 @app.get("/api/sentiment/{memo_id}")

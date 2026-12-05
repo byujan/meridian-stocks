@@ -31,6 +31,9 @@ How to write claims (a strict fact-checker reads each claim next to ONLY the evi
 - Strategy thresholds (e.g. "P/E below 20") come from the rules above; you may name them in a claim.
 - Filings listed as "not read" contain no text yet. To cite one, open it with read_filing and cite the
   resulting ":text" ID. Never cite a filing you haven't read.
+- Prediction-market odds (market:... evidence, from Kalshi) are what traders are betting on, such as the next
+  Fed decision or the company's next EPS. Use them as expectations for the outlook, and say so; never state a
+  forecast as fact.
 - This is research, not personalized financial advice: never tell the reader to buy or sell."""
 
 

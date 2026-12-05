@@ -1,7 +1,8 @@
-import { useEffect, useState } from "react";
-import { ExternalLink } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { ExternalLink, MessageSquareText, RotateCcw, Sparkles } from "lucide-react";
 import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import { getJSON, type Evidence, type MemoRecord } from "../api";
+import { friendlyError, streamEvents, type AnalysisEvent, type Evidence, type FinancialAnalysis, type MemoRecord } from "../api";
+import Rich from "./Rich";
 import { useThemeColors } from "../hooks/useThemeColors";
 
 interface HistoryRow {
@@ -14,6 +15,7 @@ interface Fundamentals {
   balance_end: string | null; balance_filed: string | null; balance_form: string | null; history: HistoryRow[];
 }
 interface Filing { accession: string; form: string; filed: string; url: string }
+export interface FinancialsData { fundamentals: Fundamentals; filings: Filing[]; sources: Evidence[] }
 
 const money = (x: number | null | undefined) => {
   if (x === null || x === undefined) return "n/a";
@@ -71,16 +73,79 @@ const ROWS: { label: string; key: keyof HistoryRow; fmt: (x: number | null) => s
   { label: "Free cash flow", key: "free_cash_flow", fmt: money },
 ];
 
-/** The company's reported figures from SEC filings, as they stood on the memo's date. */
-export default function FinancialsView({ record, onSource }: { record: MemoRecord; onSource: (e: Evidence) => void }) {
-  const [data, setData] = useState<{ fundamentals: Fundamentals; filings: Filing[] } | null>(null);
+/** An analyst-style read of the figures, written by the model from the cited sources on this tab and saved on
+ *  the memo. It is written the first time the tab is opened; the job finishes on the server even if you leave. */
+function Analysis({ record, evidence, onSource, onAsk }: {
+  record: MemoRecord; evidence: Map<string, Evidence>; onSource: (e: Evidence) => void; onAsk: () => void;
+}) {
+  const [analysis, setAnalysis] = useState<FinancialAnalysis | null>(record.financial_analysis ?? null);
+  const [draft, setDraft] = useState("");
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const abort = useRef<AbortController | null>(null);
+
+  const write = async () => {
+    const ctrl = new AbortController();
+    abort.current = ctrl;
+    setBusy(true); setError(""); setDraft("");
+    try {
+      await streamEvents<AnalysisEvent>(`/api/memos/${record.id}/financials/analysis`, {}, (ev) => {
+        if (ev.type === "delta") setDraft((d) => d + ev.text);
+        else if (ev.type === "done") { setAnalysis(ev.analysis); record.financial_analysis = ev.analysis; }
+        else setError(ev.message);
+      }, ctrl.signal);
+    } catch (err) {
+      if (!ctrl.signal.aborted) setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      if (!ctrl.signal.aborted) setBusy(false);
+    }
+  };
 
   useEffect(() => {
-    getJSON<{ fundamentals: Fundamentals; filings: Filing[] }>(`/api/fundamentals/${record.ticker}?as_of=${record.as_of}`)
-      .then(setData).catch((e) => setError(e instanceof Error ? e.message : String(e)));
-  }, [record.ticker, record.as_of]);
+    if (!record.financial_analysis) void write();
+    return () => abort.current?.abort(); // leaving only stops watching; the server finishes and saves it
+  }, [record.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const text = busy ? draft : analysis?.text ?? "";
+  return (
+    <section className="memo-section fin-ai" aria-labelledby="fin-ai" aria-busy={busy}>
+      <div className="fin-ai-head">
+        <h2 className="section-title" id="fin-ai"><Sparkles size={16} aria-hidden="true" /> Analysis</h2>
+        <div className="fin-ai-actions">
+          <button type="button" className="btn btn-secondary" onClick={onAsk}>
+            <MessageSquareText size={15} aria-hidden="true" /> Ask a follow-up
+          </button>
+          {analysis && !busy && (
+            <button type="button" className="btn btn-ghost" onClick={() => void write()} title="Write the analysis again">
+              <RotateCcw size={15} aria-hidden="true" /> Rewrite
+            </button>
+          )}
+        </div>
+      </div>
+      {text ? <div className="fin-ai-body prose-sm"><Rich text={text} evidence={evidence} onSource={onSource} /></div>
+        : busy ? <p className="fin-ai-wait"><span className="typing" aria-hidden="true"><i /><i /><i /></span> Reading the figures and filings…</p>
+        : null}
+      {error && (
+        <div className="msg-error" role="alert">
+          <p>{friendlyError(error).message}</p>
+          <button type="button" className="btn btn-secondary" onClick={() => void write()}>Try again</button>
+        </div>
+      )}
+      {analysis && !busy && (
+        <p className="fin-basis">
+          Written by AI on {new Date(analysis.created_at).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" })} from
+          the SEC figures and excerpts on this tab. Select a source to check it.
+        </p>
+      )}
+    </section>
+  );
+}
+
+/** The company's reported figures from SEC filings, as they stood on the memo's date, with an AI analysis. */
+export default function FinancialsView({ record, data, error, evidence, onSource, onAsk }: {
+  record: MemoRecord; data: FinancialsData | null; error: string; evidence: Map<string, Evidence>;
+  onSource: (e: Evidence) => void; onAsk: () => void;
+}) {
   if (error) return <section className="memo-section"><p className="chart-empty">SEC data couldn't be loaded: {error}</p></section>;
   if (!data) return <div className="ghost-memo" aria-label="Loading financials"><span className="g1" /><span className="g2" /><span className="g3" /></div>;
 
@@ -105,6 +170,8 @@ export default function FinancialsView({ record, onSource }: { record: MemoRecor
         Reported figures from {f.company}'s SEC filings, as they stood on {date(record.as_of)}. The latest annual report is
         the 10-K for the fiscal year to {date(f.fiscal_year_end)}, filed {date(f.filed)}.
       </p>
+
+      <Analysis record={record} evidence={evidence} onSource={onSource} onAsk={onAsk} />
 
       <section className="memo-section" aria-labelledby="fin-ttm">
         <h2 className="section-title" id="fin-ttm">Last twelve months</h2>

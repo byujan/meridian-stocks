@@ -2,7 +2,7 @@ from typing import Literal
 
 from pydantic import BaseModel
 
-Kind = Literal["price", "fundamental", "news", "filing"]
+Kind = Literal["price", "fundamental", "news", "filing", "market"]
 
 
 class Evidence(BaseModel):

@@ -43,3 +43,24 @@ def sec_get_json(url: str):
 def sec_get_text(url: str) -> str:
     _sec_throttle()
     return get_text(url, headers=_sec_headers())
+
+
+_kalshi_lock = threading.Lock()
+_kalshi_last = 0.0
+
+
+def kalshi_get_json(url: str, params: dict | None = None):
+    """Kalshi's public API allows a handful of requests a second: space them out and back off on 429."""
+    global _kalshi_last
+    for attempt in range(4):
+        with _kalshi_lock:
+            wait = 0.15 - (time.monotonic() - _kalshi_last)
+            if wait > 0:
+                time.sleep(wait)
+            _kalshi_last = time.monotonic()
+        try:
+            return get_json(url, params=params)
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code != 429 or attempt == 3:
+                raise
+            time.sleep(1.0 * (attempt + 1))

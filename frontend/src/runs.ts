@@ -89,7 +89,7 @@ export async function syncRuns() {
   let list: RunSummary[];
   try { list = await getJSON<RunSummary[]>("/api/runs"); } catch { return; }
   for (const s of list) {
-    if (s.status !== "running" || runs.some((r) => r.id === s.id)) continue;
+    if (s.status !== "running" || runs.some((r) => r.id === s.id) || (s.kind !== "research" && s.kind !== "portfolio")) continue;
     runs = [...runs, { id: s.id, kind: s.kind, params: s.params, events: [], status: "running", startedAt: Date.parse(s.created_at) || Date.now() }];
     emit();
     void follow(s.id);

@@ -19,8 +19,21 @@ export interface MemoRecord {
   evidence: Evidence[];
   trace: { totals: TraceTotals; tool_calls: { tool: string; input: Record<string, unknown> }[] };
   gaps: string[]; disclaimer: string; duration_s: number; over_target?: boolean;
+  /** Kalshi prediction-market odds at the time of writing; empty for memos dated in the past. */
+  markets?: { as_of_time?: string | null; note?: string; macro: MarketEvent[]; company: MarketEvent[] } | null;
+  /** The AI analysis on the Financials tab, once written. */
+  financial_analysis?: FinancialAnalysis | null;
   /** Set when the memo was written as part of a portfolio review. */
   portfolio_run_id?: string | null;
+}
+export interface FinancialAnalysis { text: string; created_at: string; model: string; citations: string[] }
+export type AnalysisEvent =
+  | { type: "delta"; text: string }
+  | { type: "done"; analysis: FinancialAnalysis }
+  | { type: "error"; message: string };
+export interface MarketEvent {
+  event: string; series: string; title: string; sub_title: string; closes: string; volume: number; ladder: boolean;
+  outcomes: { label: string; prob: number }[]; topic?: string; evidence_id?: string;
 }
 export interface MemoSummary { id: string; ticker: string; strategy_id: string; as_of: string; created_at: string; stance: Stance | null; faithfulness: number | null; rules_met?: number; rules_total?: number; portfolio_run_id?: string | null }
 export interface PortfolioRunSummary {
@@ -81,7 +94,7 @@ export async function putJSON<T>(path: string, body: unknown): Promise<T> {
 }
 
 export interface RunSummary {
-  id: string; kind: "research" | "portfolio"; status: "running" | "done" | "error"; created_at: string; event_count: number;
+  id: string; kind: "research" | "portfolio" | "analysis"; status: "running" | "done" | "error"; created_at: string; event_count: number;
   params: { ticker?: string; tickers?: string[]; strategy_id: string; as_of: string | null };
 }
 export interface PortfolioResult {

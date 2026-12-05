@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { AlertTriangle, Briefcase, CheckCircle2, CircleDashed, CircleHelp, Info, MessageSquareText, XCircle } from "lucide-react";
-import type { Evidence, MemoRecord } from "../api";
+import { getJSON, type Evidence, type MemoRecord } from "../api";
+import type { FinancialsData } from "./FinancialsView";
 import EvidenceDrawer from "./EvidenceDrawer";
 import FinancialsView from "./FinancialsView";
+import MarketOdds from "./MarketOdds";
 import MemoChat from "./MemoChat";
 import { PriceChart, SentimentChart } from "./Charts";
 import StanceBadge from "./StanceBadge";
@@ -24,8 +26,10 @@ const SECTIONS = [
   { id: "summary", label: "Summary" },
   { id: "strategy", label: "Strategy fit" },
   { id: "market", label: "Price and news" },
+  { id: "odds", label: "Market odds" },
   { id: "claims", label: "Claims and sources" },
 ];
+const SOURCE_LABEL: Record<string, string> = { news: "News", filing: "Filing", price: "Price", fundamental: "Financials", market: "Market odds" };
 
 function longDate(iso: string) {
   return new Date(`${iso}T00:00:00`).toLocaleDateString(undefined, { month: "long", day: "numeric", year: "numeric" });
@@ -68,8 +72,19 @@ export default function MemoView({ record }: { record: MemoRecord }) {
   const [chatOpen, setChatOpen] = useState(false);
   const [view, setView] = useState<"memo" | "financials">("memo");
   const closeChat = useCallback(() => setChatOpen(false), []);
-  const evidence = useMemo(() => new Map(record.evidence.map((e) => [e.id, e])), [record]);
-  const ids = useMemo(() => SECTIONS.map((s) => s.id), []);
+  // SEC figures for the Financials tab. They are also sources the chat can cite, so they are loaded up front
+  // and merged with the memo's own evidence (the memo's copy wins when both have an ID).
+  const [fin, setFin] = useState<FinancialsData | null>(null);
+  const [finError, setFinError] = useState("");
+  useEffect(() => {
+    setFin(null); setFinError("");
+    getJSON<FinancialsData>(`/api/memos/${record.id}/financials`).then(setFin)
+      .catch((e) => setFinError(e instanceof Error ? e.message : String(e)));
+  }, [record.id]);
+  const evidence = useMemo(() => new Map([...(fin?.sources ?? []), ...record.evidence].map((e) => [e.id, e])), [record, fin]);
+  const hasOdds = !!record.markets && (record.markets.macro.length > 0 || record.markets.company.length > 0);
+  const sections = useMemo(() => SECTIONS.filter((s) => s.id !== "odds" || hasOdds), [hasOdds]);
+  const ids = useMemo(() => sections.map((s) => s.id), [sections]);
   const active = useActiveSection(ids);
   const m = record.memo;
   const t = record.trace.totals;
@@ -83,7 +98,7 @@ export default function MemoView({ record }: { record: MemoRecord }) {
     refs.length === 0 ? <span className="source-missing">No source</span> : refs.map((id) => (
       <button key={id} type="button" className="source" onClick={() => setOpen(evidence.get(id) ?? null)}
         disabled={!evidence.has(id)} title={evidence.get(id)?.title ?? "Source not available"}>
-        {evidence.get(id)?.kind === "news" ? "News" : evidence.get(id)?.kind === "filing" ? "Filing" : evidence.get(id)?.kind === "price" ? "Price" : "Financials"}
+        {SOURCE_LABEL[evidence.get(id)?.kind ?? ""] ?? "Financials"}
         <span className="source-id">{id.split(":").slice(1).join(":")}</span>
       </button>
     ));
@@ -113,7 +128,7 @@ export default function MemoView({ record }: { record: MemoRecord }) {
             </button>
           ))}
         </div>
-        {view === "memo" && SECTIONS.map((s) => (
+        {view === "memo" && sections.map((s) => (
           <button key={s.id} type="button" className={active === s.id ? "is-active" : ""} aria-current={active === s.id ? "true" : undefined}
             onClick={() => jump(s.id)}>
             {s.label}
@@ -121,7 +136,10 @@ export default function MemoView({ record }: { record: MemoRecord }) {
         ))}
       </nav>
 
-      {view === "financials" ? <FinancialsView record={record} onSource={setOpen} /> : (
+      {view === "financials" ? (
+        <FinancialsView record={record} data={fin} error={finError} evidence={evidence} onSource={setOpen}
+          onAsk={() => setChatOpen(true)} />
+      ) : (
       <div className="memo-layout">
         <div className="memo-main">
           {record.low_reliability && (
@@ -182,6 +200,13 @@ export default function MemoView({ record }: { record: MemoRecord }) {
             </div>
           </section>
 
+          {hasOdds && (
+            <section id="odds" className="memo-section">
+              <h2 className="section-title">Market odds</h2>
+              <MarketOdds record={record} evidence={evidence} onSource={setOpen} />
+            </section>
+          )}
+
           <section id="claims" className="memo-section">
             <div className="section-head">
               <h2 className="section-title">Claims and sources</h2>
@@ -235,7 +260,7 @@ export default function MemoView({ record }: { record: MemoRecord }) {
       )}
 
       {!chatOpen && (
-        <button type="button" className="chat-fab" onClick={() => setChatOpen(true)}>
+        <button type="button" className={view === "financials" ? "chat-fab is-always" : "chat-fab"} onClick={() => setChatOpen(true)}>
           <MessageSquareText size={18} aria-hidden="true" /> Ask about this memo
         </button>
       )}

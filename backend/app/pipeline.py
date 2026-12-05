@@ -115,7 +115,7 @@ def run_research(ticker: str, strategy_id: str, as_of: str | None = None, *, llm
             "sentiment": {"mean": s_mean, "n": len(scores), "trend": trend,
                           "items": [v.model_dump() for v in scores.values()]},
             "price_series": [{"date": r["date"], "close": r["close"]} for r in g.prices[-260:]],
-            "evidence": evidence.to_list(), "trace": trace.to_dict(), "gaps": g.gaps,
+            "evidence": evidence.to_list(), "trace": trace.to_dict(), "gaps": g.gaps, "markets": g.markets,
             "disclaimer": DISCLAIMER, "duration_s": duration_s,
             "over_target": duration_s > s.target_run_s,
         }

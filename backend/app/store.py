@@ -110,6 +110,15 @@ def get_memo(memo_id: str, user_id: str | None = None) -> dict | None:
     return {**json.loads(row["record"]), "portfolio_run_id": row["portfolio_run_id"]} if row else None
 
 
+def update_memo_record(memo_id: str, patch: dict) -> None:
+    """Merge fields into a saved memo's record, e.g. its financial analysis."""
+    with connect() as c:
+        row = c.execute("SELECT record FROM memos WHERE id = ?", (memo_id,)).fetchone()
+        if row is None:
+            return
+        c.execute("UPDATE memos SET record = ? WHERE id = ?", (json.dumps({**json.loads(row["record"]), **patch}), memo_id))
+
+
 def list_memos(user_id: str | None = None, limit: int = 50) -> list[dict]:
     where, args = ("WHERE user_id = ?", (user_id, limit)) if user_id is not None else ("", (limit,))
     with connect() as c:

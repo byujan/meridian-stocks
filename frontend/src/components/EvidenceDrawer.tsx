@@ -2,7 +2,7 @@ import { useEffect, useRef } from "react";
 import { ExternalLink, X } from "lucide-react";
 import type { Evidence } from "../api";
 
-const KIND_LABEL: Record<string, string> = { price: "Price data", fundamental: "Reported financials", news: "News", filing: "SEC filing" };
+const KIND_LABEL: Record<string, string> = { price: "Price data", fundamental: "Reported financials", news: "News", filing: "SEC filing", market: "Prediction market (Kalshi)" };
 
 export default function EvidenceDrawer({ evidence, onClose }: { evidence: Evidence | null; onClose: () => void }) {
   const closeRef = useRef<HTMLButtonElement>(null);

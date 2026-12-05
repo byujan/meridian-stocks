@@ -188,6 +188,13 @@ input:disabled, select:disabled, textarea:disabled { opacity: 0.65; }
 .memo-nav .memo-tabs button { padding: 6px 14px; border-radius: 7px; color: var(--muted); }
 .memo-nav .memo-tabs button.is-on { background: var(--surface); color: var(--text); box-shadow: 0 1px 2px rgba(16, 24, 40, 0.12); }
 .memo-review-link { display: inline-flex; align-items: center; gap: 6px; margin-top: 10px; font-size: 14px; font-weight: 600; }
+.fin-ai-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+.fin-ai-head .section-title { display: inline-flex; align-items: center; gap: 8px; }
+.fin-ai-head .section-title svg { color: var(--brass); }
+.fin-ai-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.fin-ai-body { font-family: var(--font-read); font-size: 16px; line-height: 1.65; max-width: 72ch; display: flex; flex-direction: column; gap: 12px; }
+.fin-ai-body strong { font-family: var(--font-ui); font-size: 15px; }
+.fin-ai-wait { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 14px; }
 .fin { display: flex; flex-direction: column; gap: 20px; }
 .fin-intro { color: var(--muted); font-size: 15px; max-width: 72ch; }
 .fin-basis { color: var(--muted); font-size: 13px; margin-top: -8px; }
@@ -212,6 +219,23 @@ input:disabled, select:disabled, textarea:disabled { opacity: 0.65; }
 .fin-excerpts strong { overflow-wrap: anywhere; }
 .fin-filings li { display: grid; grid-template-columns: 64px 1fr auto; align-items: center; gap: 12px; padding: 10px 0; font-size: 14px; }
 .fin-filings a { display: inline-flex; align-items: center; gap: 4px; font-size: 13px; font-weight: 600; }
+.odds-group { display: flex; flex-direction: column; gap: 10px; }
+.odds-group + .odds-group { margin-top: 6px; }
+.odds-group-title { font-size: 14px; font-weight: 700; }
+.odds-grid { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 12px; }
+.odds-card { border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.odds-head { display: flex; justify-content: space-between; gap: 10px; align-items: flex-start; }
+.odds-head h4 { font-size: 14px; font-weight: 600; line-height: 1.35; }
+.odds-head a { flex: none; display: inline-flex; align-items: center; gap: 3px; font-size: 12px; font-weight: 600; }
+.odds-topic { font-size: 12px; color: var(--muted); margin-bottom: 2px; }
+.odds-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.odds-list li { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr) 36px; align-items: center; gap: 8px; font-size: 13px; }
+.odds-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.odds-bar { height: 6px; border-radius: 3px; background: var(--surface-2); overflow: hidden; }
+.odds-bar > span { display: block; height: 100%; border-radius: 3px; background: var(--chart-fill); }
+.odds-list strong { text-align: right; font-variant-numeric: tabular-nums; }
+.odds-foot { font-size: 12px; color: var(--muted); }
+.link-btn { border: 0; background: none; padding: 0; color: var(--info, var(--harbor)); font: inherit; font-weight: 600; cursor: pointer; text-decoration: underline; }
 .memo-layout { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 40px; align-items: start; }
 .memo-main { display: flex; flex-direction: column; gap: 20px; min-width: 0; }
 .memo-section {
@@ -504,6 +528,7 @@ input:disabled, select:disabled, textarea:disabled { opacity: 0.65; }
 }
 .chat-fab:hover { background: var(--harbor-hover); }
 @media (max-width: 1180px) { .chat-fab { display: inline-flex; } }
+.chat-fab.is-always { display: inline-flex; } /* the Financials tab has no sidebar with the Ask button */
 @media (max-width: 560px) { .chat { border-left: 0; } .chat-fab { right: 16px; bottom: 16px; } }
 
 /* Strategies page */
