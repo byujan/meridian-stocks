@@ -31,40 +31,54 @@ function RecentMemos() {
   const activeMemo = pathname === "/" ? params.get("memo") : null;
   const activeReview = pathname === "/portfolio" ? params.get("run") : null;
 
+  const memos = items?.filter((it) => it.kind === "memo") ?? [];
+  const reviews = items?.filter((it) => it.kind === "review") ?? [];
+  const skeleton = <div className="recent-skeleton" aria-hidden="true"><span /><span /><span /></div>;
+
   return (
     <div className="recent">
-      <h2 className="rail-heading">Recent memos</h2>
-      {items === null ? (
-        <div className="recent-skeleton" aria-hidden="true"><span /><span /><span /></div>
-      ) : items.length === 0 ? (
-        <p className="rail-empty">Memos you run appear here.</p>
-      ) : (
-        <ul>
-          {items.slice(0, 12).map((it) => it.kind === "memo" ? (
-            <li key={it.memo.id}>
-              <Link to={`/?memo=${it.memo.id}`} className={it.memo.id === activeMemo ? "recent-item active" : "recent-item"}>
-                <span className="recent-top">
-                  <strong>{it.memo.ticker}</strong>
-                  <StanceBadge stance={it.memo.stance} size="sm" />
-                </span>
-                <span className="recent-meta">{it.memo.strategy_id} strategy, {formatDate(it.memo.as_of)}</span>
-              </Link>
-            </li>
-          ) : (
-            <li key={it.runId}>
-              <Link to={`/portfolio?run=${it.runId}`} className={it.runId === activeReview ? "recent-item recent-review active" : "recent-item recent-review"}>
-                <span className="recent-top">
-                  <strong><Briefcase size={13} aria-hidden="true" /> Portfolio review</strong>
-                  <span className="recent-count">{it.tickers.length}</span>
-                </span>
-                <span className="recent-tickers">{tickerList(it.tickers)}</span>
-                <StanceMix counts={it.counts} />
-                <span className="recent-meta">{it.strategyId} strategy, {new Date(it.createdAt).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" })}</span>
-              </Link>
-            </li>
-          ))}
-        </ul>
-      )}
+      <section aria-labelledby="rail-memos">
+        <h2 className="rail-heading" id="rail-memos">Recent memos</h2>
+        {items === null ? skeleton : memos.length === 0 ? (
+          <p className="rail-empty">Memos you research appear here.</p>
+        ) : (
+          <ul>
+            {memos.slice(0, 8).map((it) => it.kind === "memo" && (
+              <li key={it.memo.id}>
+                <Link to={`/?memo=${it.memo.id}`} className={it.memo.id === activeMemo ? "recent-item active" : "recent-item"}>
+                  <span className="recent-top">
+                    <strong>{it.memo.ticker}</strong>
+                    <StanceBadge stance={it.memo.stance} size="sm" />
+                  </span>
+                  <span className="recent-meta">{it.memo.strategy_id} strategy, {formatDate(it.memo.as_of)}</span>
+                </Link>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+
+      <section aria-labelledby="rail-reviews">
+        <h2 className="rail-heading" id="rail-reviews">Recent portfolio reviews</h2>
+        {items === null ? skeleton : reviews.length === 0 ? (
+          <p className="rail-empty">Reviews you run on the Portfolio page appear here.</p>
+        ) : (
+          <ul>
+            {reviews.slice(0, 5).map((it) => it.kind === "review" && (
+              <li key={it.runId}>
+                <Link to={`/portfolio?run=${it.runId}`} className={it.runId === activeReview ? "recent-item recent-review active" : "recent-item recent-review"}>
+                  <span className="recent-top">
+                    <strong>{tickerList(it.tickers, 3)}</strong>
+                    <span className="recent-count" title={`${it.tickers.length} holdings`}>{it.tickers.length}</span>
+                  </span>
+                  <StanceMix counts={it.counts} />
+                  <span className="recent-meta">{it.strategyId} strategy, {new Date(it.createdAt).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" })}</span>
+                </Link>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
     </div>
   );
 }
