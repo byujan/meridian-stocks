@@ -30,7 +30,7 @@ def _step(name: str, status: str, detail: str = "") -> dict:
 
 
 def run_research(ticker: str, strategy_id: str, as_of: str | None = None, *, llm: LLM,
-                 save: bool = True, user_id: str | None = None) -> Iterator[dict]:
+                 save: bool = True, user_id: str | None = None, portfolio_run_id: str | None = None) -> Iterator[dict]:
     s = get_settings()
     t0 = time.monotonic()
     as_of = as_of or date.today().isoformat()
@@ -98,7 +98,8 @@ def run_research(ticker: str, strategy_id: str, as_of: str | None = None, *, llm
         check_time()
 
         yield _step("verifier", "running", f"Checking {len(memo.claims)} claims against their sources")
-        ver = verify(llm, memo, evidence, model=s.strong_model, trace=trace, threshold=s.low_reliability_threshold)
+        ver = verify(llm, memo, evidence, model=s.strong_model, trace=trace, threshold=s.low_reliability_threshold,
+                     rules=strategy["rules"])
         warn = " — LOW RELIABILITY" if ver["low_reliability"] else ""
         yield _step("verifier", "done", f"{ver['faithfulness']:.0%} of claims supported{warn}")
 
@@ -119,7 +120,7 @@ def run_research(ticker: str, strategy_id: str, as_of: str | None = None, *, llm
             "over_target": duration_s > s.target_run_s,
         }
         if save:
-            store.save_memo(record, user_id)
+            store.save_memo(record, user_id, portfolio_run_id)
         yield {"type": "memo", "memo_id": record["id"], "record": record}
     except UnknownTicker as exc:
         yield {"type": "error", "message": str(exc)}

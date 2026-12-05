@@ -25,6 +25,9 @@ CREATE TABLE IF NOT EXISTS sessions (
 CREATE TABLE IF NOT EXISTS user_holdings (
     user_id TEXT NOT NULL, ticker TEXT NOT NULL, shares REAL, PRIMARY KEY (user_id, ticker)
 );
+CREATE TABLE IF NOT EXISTS portfolio_runs (
+    id TEXT PRIMARY KEY, user_id TEXT NOT NULL, created_at TEXT NOT NULL, result TEXT NOT NULL
+);
 """
 
 
@@ -48,10 +51,19 @@ def connect() -> Iterator[sqlite3.Connection]:
 
 
 def _migrate(conn: sqlite3.Connection) -> None:
-    """Older databases have memos without an owner column."""
+    """Older databases have memos without an owner column or a portfolio-review link."""
     cols = {r["name"] for r in conn.execute("PRAGMA table_info(memos)")}
     if "user_id" not in cols:
         conn.execute("ALTER TABLE memos ADD COLUMN user_id TEXT")
+    if "portfolio_run_id" not in cols:
+        conn.execute("ALTER TABLE memos ADD COLUMN portfolio_run_id TEXT")
+        for row in conn.execute("SELECT id, result FROM portfolio_runs").fetchall():
+            _tag_memos(conn, row["id"], json.loads(row["result"]))
+
+
+def _tag_memos(conn: sqlite3.Connection, run_id: str, result: dict) -> None:
+    ids = [r["memo_id"] for r in result.get("rows", []) if r.get("memo_id")]
+    conn.executemany("UPDATE memos SET portfolio_run_id = ? WHERE id = ?", [(run_id, i) for i in ids])
 
 
 # --- tool cache -------------------------------------------------------------
@@ -70,17 +82,18 @@ def cache_set(key: str, value: Any) -> None:
 
 
 # --- memos ------------------------------------------------------------------
-def save_memo(record: dict, user_id: str | None = None) -> str:
+def save_memo(record: dict, user_id: str | None = None, portfolio_run_id: str | None = None) -> str:
+    """portfolio_run_id links a memo to the portfolio review it was written for, so it is shown with that review."""
     record = dict(record)
     record.setdefault("id", uuid.uuid4().hex[:12])
     record.setdefault("created_at", _now())
     with connect() as c:
         c.execute(
-            "INSERT OR REPLACE INTO memos (id, ticker, strategy_id, as_of, created_at, stance, faithfulness, record, user_id)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT OR REPLACE INTO memos (id, ticker, strategy_id, as_of, created_at, stance, faithfulness, record,"
+            " user_id, portfolio_run_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 record["id"], record["ticker"], record["strategy_id"], record["as_of"], record["created_at"],
-                record.get("stance"), record.get("faithfulness"), json.dumps(record), user_id,
+                record.get("stance"), record.get("faithfulness"), json.dumps(record), user_id, portfolio_run_id,
             ),
         )
     return record["id"]
@@ -90,17 +103,18 @@ def get_memo(memo_id: str, user_id: str | None = None) -> dict | None:
     """With user_id, returns the memo only if that user owns it. Without, any memo (CLI and evals)."""
     with connect() as c:
         if user_id is None:
-            row = c.execute("SELECT record FROM memos WHERE id = ?", (memo_id,)).fetchone()
+            row = c.execute("SELECT record, portfolio_run_id FROM memos WHERE id = ?", (memo_id,)).fetchone()
         else:
-            row = c.execute("SELECT record FROM memos WHERE id = ? AND user_id = ?", (memo_id, user_id)).fetchone()
-    return json.loads(row["record"]) if row else None
+            row = c.execute("SELECT record, portfolio_run_id FROM memos WHERE id = ? AND user_id = ?",
+                            (memo_id, user_id)).fetchone()
+    return {**json.loads(row["record"]), "portfolio_run_id": row["portfolio_run_id"]} if row else None
 
 
 def list_memos(user_id: str | None = None, limit: int = 50) -> list[dict]:
     where, args = ("WHERE user_id = ?", (user_id, limit)) if user_id is not None else ("", (limit,))
     with connect() as c:
         rows = c.execute(
-            "SELECT id, ticker, strategy_id, as_of, created_at, stance, faithfulness, record FROM memos"
+            "SELECT id, ticker, strategy_id, as_of, created_at, stance, faithfulness, portfolio_run_id, record FROM memos"
             f" {where} ORDER BY created_at DESC, rowid DESC LIMIT ?",
             args,
         ).fetchall()
@@ -129,6 +143,43 @@ def set_holdings(user_id: str, holdings: list[dict]) -> None:
             shares = float(h["shares"]) if h.get("shares") is not None else None
             c.execute("INSERT OR REPLACE INTO user_holdings (user_id, ticker, shares) VALUES (?, ?, ?)",
                       (user_id, ticker, shares))
+
+
+# --- portfolio run results ---------------------------------------------------
+def save_portfolio_run(run_id: str, user_id: str, result: dict) -> None:
+    with connect() as c:
+        c.execute("INSERT OR REPLACE INTO portfolio_runs (id, user_id, created_at, result) VALUES (?, ?, ?, ?)",
+                  (run_id, user_id, _now(), json.dumps(result)))
+        _tag_memos(c, run_id, result)
+
+
+def get_portfolio_run(run_id: str, user_id: str) -> dict | None:
+    with connect() as c:
+        row = c.execute("SELECT result FROM portfolio_runs WHERE id = ? AND user_id = ?", (run_id, user_id)).fetchone()
+    return json.loads(row["result"]) if row else None
+
+
+def list_portfolio_runs(user_id: str, limit: int = 20) -> list[dict]:
+    """Past portfolio reviews, newest first, without the per-holding theses."""
+    with connect() as c:
+        rows = c.execute("SELECT result FROM portfolio_runs WHERE user_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?",
+                         (user_id, limit)).fetchall()
+    out = []
+    for r in rows:
+        res = json.loads(r["result"])
+        stances = [row.get("stance") for row in res.get("rows", [])]
+        out.append({"run_id": res["run_id"], "created_at": res["created_at"], "strategy_id": res["strategy_id"],
+                    "tickers": res["tickers"],
+                    "counts": {k: stances.count(k) for k in ("Bullish", "Neutral", "Bearish")} | {
+                        "failed": sum(1 for row in res.get("rows", []) if row.get("error"))}})
+    return out
+
+
+def last_portfolio_run(user_id: str) -> dict | None:
+    with connect() as c:
+        row = c.execute("SELECT result FROM portfolio_runs WHERE user_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1",
+                        (user_id,)).fetchone()
+    return json.loads(row["result"]) if row else None
 
 
 # --- users and sessions -----------------------------------------------------

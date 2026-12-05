@@ -6,12 +6,15 @@ from .schemas import AnalystReport
 
 ANALYST_KEYS = ("news", "fundamentals", "strategy")
 TITLES = {"news": "News & Sentiment", "fundamentals": "Fundamentals", "strategy": "Strategy Fit"}
-KINDS = {"news": ["news"], "fundamentals": ["fundamental", "price"], "strategy": ["fundamental", "price", "news"]}
+KINDS = {"news": ["news"], "fundamentals": ["fundamental", "price", "filing"], "strategy": ["fundamental", "price", "news"]}
 FOCUS = {
     "news": "Identify the 3-6 most important recent developments, what they mean for the business, and how "
             "sentiment is trending. Ignore items that are not really about this company.",
     "fundamentals": "Assess financial health, growth, profitability and valuation from the reported figures and "
-                    "price data. Say plainly which figures are missing.",
+                    "price data. Compare the latest quarter and trailing twelve months with the last fiscal year to "
+                    "say whether results are improving or slowing, and use the five-year history for the trend. "
+                    "Use the 10-K and 10-Q excerpts for management's own explanation of results, outlook and the "
+                    "main risks. Say plainly which figures are missing.",
     "strategy": "Check the stock against EVERY strategy rule listed. For each rule return result pass, fail or "
                 "unknown (unknown when the evidence needed is missing) with the evidence IDs used. Then summarize "
                 "the overall fit in the summary.",
@@ -41,7 +44,7 @@ def _user_prompt(key: str, ctx: AnalystContext) -> str:
     if key == "strategy":
         rules = "\n".join(f"- {r}" for r in ctx.strategy["rules"])
         parts.append(f"Strategy: {ctx.strategy['name']} — {ctx.strategy['description']}\nRules:\n{rules}")
-    max_chars = 300 if key == "strategy" else 800
+    max_chars = 300 if key == "strategy" else 1300 if key == "fundamentals" else 800
     parts.append("Evidence:\n" + ctx.evidence.render(kinds=KINDS[key], max_chars=max_chars))
     return "\n\n".join(parts)
 

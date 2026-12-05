@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { AlertTriangle, CheckCircle2, CircleDashed, CircleHelp, Info, MessageSquareText, XCircle } from "lucide-react";
+import { Link } from "react-router-dom";
+import { AlertTriangle, Briefcase, CheckCircle2, CircleDashed, CircleHelp, Info, MessageSquareText, XCircle } from "lucide-react";
 import type { Evidence, MemoRecord } from "../api";
 import EvidenceDrawer from "./EvidenceDrawer";
+import FinancialsView from "./FinancialsView";
 import MemoChat from "./MemoChat";
 import { PriceChart, SentimentChart } from "./Charts";
 import StanceBadge from "./StanceBadge";
@@ -64,6 +66,7 @@ export default function MemoView({ record }: { record: MemoRecord }) {
   const [open, setOpen] = useState<Evidence | null>(null);
   const close = useCallback(() => setOpen(null), []);
   const [chatOpen, setChatOpen] = useState(false);
+  const [view, setView] = useState<"memo" | "financials">("memo");
   const closeChat = useCallback(() => setChatOpen(false), []);
   const evidence = useMemo(() => new Map(record.evidence.map((e) => [e.id, e])), [record]);
   const ids = useMemo(() => SECTIONS.map((s) => s.id), []);
@@ -93,11 +96,24 @@ export default function MemoView({ record }: { record: MemoRecord }) {
         <div>
           <p className="memo-kicker">{record.strategy_name} strategy memo, as of {longDate(record.as_of)}</p>
           <h1 className="memo-title"><span>{record.ticker}</span> {record.company}</h1>
+          {record.portfolio_run_id && (
+            <Link to={`/portfolio?run=${record.portfolio_run_id}`} className="memo-review-link">
+              <Briefcase size={14} aria-hidden="true" /> Part of a portfolio review. See all holdings
+            </Link>
+          )}
         </div>
       </header>
 
-      <nav className="memo-nav" aria-label="Memo sections">
-        {SECTIONS.map((s) => (
+      <nav className="memo-nav" aria-label="Memo">
+        <div className="memo-tabs" role="tablist" aria-label="Memo views">
+          {(["memo", "financials"] as const).map((v) => (
+            <button key={v} type="button" role="tab" aria-selected={view === v} className={view === v ? "is-on" : ""}
+              onClick={() => { setView(v); window.scrollTo({ top: 0 }); }}>
+              {v === "memo" ? "Memo" : "Financials"}
+            </button>
+          ))}
+        </div>
+        {view === "memo" && SECTIONS.map((s) => (
           <button key={s.id} type="button" className={active === s.id ? "is-active" : ""} aria-current={active === s.id ? "true" : undefined}
             onClick={() => jump(s.id)}>
             {s.label}
@@ -105,6 +121,7 @@ export default function MemoView({ record }: { record: MemoRecord }) {
         ))}
       </nav>
 
+      {view === "financials" ? <FinancialsView record={record} onSource={setOpen} /> : (
       <div className="memo-layout">
         <div className="memo-main">
           {record.low_reliability && (
@@ -215,6 +232,7 @@ export default function MemoView({ record }: { record: MemoRecord }) {
           </p>
         </aside>
       </div>
+      )}
 
       {!chatOpen && (
         <button type="button" className="chat-fab" onClick={() => setChatOpen(true)}>

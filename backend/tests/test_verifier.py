@@ -68,3 +68,10 @@ def test_one_based_verdict_indices_are_shifted():
         ClaimVerdict(index=2, verdict="unsupported", reason="second")])})
     out = verify(llm, _memo(claims), _evidence(), model="strong", trace=Trace(), threshold=0.30)
     assert [(v["verdict"], v["reason"]) for v in out["verdicts"]] == [("supported", "first"), ("unsupported", "second")]
+
+
+def test_strategy_rules_are_given_to_the_verifier():
+    llm = FakeLLM({"Verification": lambda u: Verification(verdicts=[ClaimVerdict(index=0, verdict="supported", reason="")])})
+    verify(llm, _memo([Claim(text="P/E is above the 20x limit.", evidence_ids=["fund:revenue"])]), _evidence(),
+           model="strong", trace=Trace(), threshold=0.30, rules=["P/E ratio below 20"])
+    assert "Strategy rules the memo is graded against:\n- P/E ratio below 20" in llm.calls[0]["user"]

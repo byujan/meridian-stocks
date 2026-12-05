@@ -19,8 +19,14 @@ export interface MemoRecord {
   evidence: Evidence[];
   trace: { totals: TraceTotals; tool_calls: { tool: string; input: Record<string, unknown> }[] };
   gaps: string[]; disclaimer: string; duration_s: number; over_target?: boolean;
+  /** Set when the memo was written as part of a portfolio review. */
+  portfolio_run_id?: string | null;
 }
-export interface MemoSummary { id: string; ticker: string; strategy_id: string; as_of: string; created_at: string; stance: Stance | null; faithfulness: number | null; rules_met?: number; rules_total?: number }
+export interface MemoSummary { id: string; ticker: string; strategy_id: string; as_of: string; created_at: string; stance: Stance | null; faithfulness: number | null; rules_met?: number; rules_total?: number; portfolio_run_id?: string | null }
+export interface PortfolioRunSummary {
+  run_id: string; created_at: string; strategy_id: string; tickers: string[];
+  counts: { Bullish: number; Neutral: number; Bearish: number; failed: number };
+}
 export interface Strategy { id: string; name: string; description: string; rules: string[] }
 export interface Holding { ticker: string; shares: number | null }
 
@@ -74,10 +80,23 @@ export async function putJSON<T>(path: string, body: unknown): Promise<T> {
   return res.json();
 }
 
-/** POST and read a Server-Sent Events stream of `data: <json>` messages. */
-export async function streamEvents<E = RunEvent>(path: string, body: unknown, onEvent: (e: E) => void, signal?: AbortSignal): Promise<void> {
-  const res = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal });
+export interface RunSummary {
+  id: string; kind: "research" | "portfolio"; status: "running" | "done" | "error"; created_at: string; event_count: number;
+  params: { ticker?: string; tickers?: string[]; strategy_id: string; as_of: string | null };
+}
+export interface PortfolioResult {
+  run_id: string; tickers: string[]; strategy_id: string; as_of: string | null; created_at: string;
+  rows: PortfolioRow[]; summary: PortfolioSummaryEvent | null;
+}
+
+/** Read a Server-Sent Events stream of `data: <json>` messages. POSTs `body`, or GETs when body is undefined. */
+export async function streamEvents<E = RunEvent>(path: string, body: unknown, onEvent: (e: E) => void, signal?: AbortSignal,
+  onResponse?: (res: Response) => void): Promise<void> {
+  const init: RequestInit = body === undefined ? { signal }
+    : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal };
+  const res = await fetch(path, init);
   if (!res.ok || !res.body) throw new Error(await errorText(res));
+  onResponse?.(res);
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";

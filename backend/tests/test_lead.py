@@ -71,3 +71,16 @@ def test_low_confidence_not_raised_by_cap(monkeypatch):
     memo = run_lead(FakeLLM(responders), _ctx(monkeypatch, gaps=["news (no articles)"]),
                     model="strong", trace=Trace(), max_tool_calls=3)
     assert memo.confidence == 0.3
+
+
+def test_unread_filings_are_not_citable(monkeypatch):
+    from app.agents.schemas import Claim, Memo
+
+    ctx = _ctx(monkeypatch)
+    memo = Memo(stance="Neutral", confidence=0.6, thesis="t", bull_case="b", bear_case="r", risks=[],
+                strategy_fit_summary="s", claims=[Claim(text="CFO left.", evidence_ids=["filing:8-K-2026-05-20", "fund:revenue"])])
+    llm = FakeLLM({**default_responders(), "Memo": lambda u: memo})
+    out = run_lead(llm, ctx, model="strong", trace=Trace(), max_tool_calls=0)
+    assert out.claims[0].evidence_ids == ["fund:revenue"]
+    cite_section = llm.calls[0]["user"].split("Evidence you may cite:")[1].split("Filings you can open")[0]
+    assert "[filing:8-K-2026-05-20]" not in cite_section and "[fund:revenue]" in cite_section

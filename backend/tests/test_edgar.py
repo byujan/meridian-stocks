@@ -33,7 +33,7 @@ def test_fundamentals_earlier_as_of_sees_only_older_filings():
     f = edgar.get_fundamentals("TEST", "2025-06-01")
     m = f["metrics"]
     assert f["fiscal_year_end"] == "2024-12-31"
-    assert m["revenue"] == 100.0 and m["revenue_growth_yoy"] is None
+    assert m["revenue"] == 100.0 and m["revenue_growth_yoy"] == pytest.approx(0.25)  # vs FY2023
     assert m["eps_diluted"] is None and m["liabilities_to_equity"] is None
 
 
@@ -86,3 +86,43 @@ def test_filing_text_section_skips_table_of_contents(monkeypatch):
 def test_filing_text_missing_section_is_flagged():
     out = edgar.get_filing_text(TOC_URL.replace("c.htm", "missing.htm"), section="Item 9")
     assert out.startswith("[Section 'Item 9' not found")
+
+
+def test_quarterly_and_trailing_twelve_months():
+    f = edgar.get_fundamentals("TEST", AS_OF)
+    m = f["metrics"]
+    assert f["quarter_end"] == "2026-03-31" and f["ttm_end"] == "2026-03-31"
+    assert m["revenue_q"] == 33.0 and m["revenue_q_yoy"] == pytest.approx(0.32)
+    assert m["revenue_ttm"] == pytest.approx(128.0)  # 120 + 33 - 25; the June 10-Q is filed after AS_OF
+    assert m["eps_diluted_ttm"] == pytest.approx(2.2) and m["eps_q_yoy"] == pytest.approx(0.5)
+    assert m["cash"] == 45.0 and f["balance_end"] == "2026-03-31"  # latest balance sheet is the 10-Q
+
+
+def test_trailing_twelve_months_before_any_10q_is_the_fiscal_year():
+    f = edgar.get_fundamentals("TEST", "2026-03-01")
+    assert f["metrics"]["revenue_ttm"] == 120.0 and f["ttm_end"] is None
+    assert f["quarter_end"] == "2025-12-31"  # the Q4 figure inside the 10-K
+
+
+def test_history_and_growth_rate():
+    f = edgar.get_fundamentals("TEST", AS_OF)
+    assert [h["fiscal_year_end"] for h in f["history"]] == ["2025-12-31", "2024-12-31", "2023-12-31"]
+    assert f["metrics"]["revenue_cagr"] == pytest.approx((120 / 80) ** 0.5 - 1, rel=1e-3)
+
+
+def test_filing_section_takes_the_body_not_the_table_of_contents():
+    url = edgar.list_filings("TEST", AS_OF)[-1]["url"]
+    body = edgar.get_filing_section(url, "10-K", "mdna")
+    assert body.startswith("Item 7. Management") and "segment 39" in body and "Table of contents" not in body
+    passages = edgar.key_passages(body, k=2)
+    assert len(passages) == 2 and all(len(p) <= 2400 for p in passages)
+    assert edgar.get_filing_section(url, "10-Q", "mdna") is None
+
+
+def test_8k_text_starts_at_its_first_item(monkeypatch):
+    from app.data import http
+    monkeypatch.setattr(http, "sec_get_text", lambda url: "<p>Cover page. Commission file number.</p>"
+                        "<p>Item 5.02 Departure of Directors or Certain Officers. The CFO will retire.</p>")
+    url = "https://www.sec.gov/Archives/edgar/data/123/000126000009/k.htm"
+    assert edgar.get_filing_text(url, form="8-K").startswith("Item 5.02 Departure")
+    assert edgar.get_filing_text(url).startswith("Cover page.")

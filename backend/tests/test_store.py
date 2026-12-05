@@ -64,3 +64,20 @@ def test_strategy_upsert_keeps_order():
     rows = store.list_strategy_rows()
     assert [r["id"] for r in rows] == ["a", "b"]
     assert store.get_strategy_row("a")["rules"] == ["r1", "r3"]
+
+
+def test_older_database_gets_portfolio_links_backfilled():
+    import json
+    import sqlite3
+
+    from app.config import get_settings
+
+    store.save_memo({"id": "m1", "ticker": "TEST", "strategy_id": "value", "as_of": "2026-06-15"}, "u1")
+    store.save_portfolio_run("r1", "u1", {"run_id": "r1", "rows": [{"ticker": "TEST", "memo_id": "m1"}]})
+    # Simulate a database from before memos were linked to portfolio reviews.
+    conn = sqlite3.connect(get_settings().app_db_path)
+    conn.execute("ALTER TABLE memos DROP COLUMN portfolio_run_id")
+    conn.commit()
+    conn.close()
+    assert store.list_memos("u1")[0]["portfolio_run_id"] == "r1"
+    assert json.loads(json.dumps(store.get_memo("m1")))["portfolio_run_id"] == "r1"

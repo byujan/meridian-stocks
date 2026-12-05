@@ -4,13 +4,22 @@ from .schemas import Memo, Verification
 
 SYSTEM = """You are a strict fact-checker. For each numbered claim, decide whether the evidence shown with it
 supports the claim.
-- supported: the evidence states or directly implies the claim (numbers must match after rounding).
+- supported: the evidence states or directly implies every fact in the claim (numbers must match after rounding).
 - partially: part of the claim is supported but part is missing, overstated, or not in the evidence.
 - unsupported: the evidence does not support the claim, contradicts it, or no evidence is cited.
-Judge ONLY against the evidence shown, never your own knowledge. Return one verdict per claim index."""
+Judge ONLY against the evidence shown and the strategy rules below, never your own knowledge.
+- Simple arithmetic on cited figures counts as supported when it is correct (a percentage change, a ratio,
+  a difference between two cited values).
+- The strategy rules are given, so a claim may name a rule's threshold without citing evidence for it.
+- Plain descriptive wording that follows from the cited numbers (e.g. "well above" for 28x against a 20x limit)
+  is fine. Causes, forecasts, and comparisons the evidence does not make are not.
+Return one verdict per claim index, with a one-sentence reason."""
+
+MAX_EVIDENCE_CHARS = 4000
 
 
-def verify(llm: LLM, memo: Memo, evidence: EvidenceStore, *, model: str, trace: Trace, threshold: float) -> dict:
+def verify(llm: LLM, memo: Memo, evidence: EvidenceStore, *, model: str, trace: Trace, threshold: float,
+           rules: list[str] | None = None) -> dict:
     if not memo.claims:
         return {"verdicts": [], "faithfulness": 0.0, "unsupported_rate": 1.0, "low_reliability": True}
 
@@ -19,9 +28,11 @@ def verify(llm: LLM, memo: Memo, evidence: EvidenceStore, *, model: str, trace: 
     blocks = []
     for i, claim in enumerate(memo.claims):
         cited = cited_by_claim[i]
-        ev_text = "\n".join(f"  [{e.id}] {e.content[:1500]}" for e in cited) or "  (no evidence cited)"
+        ev_text = "\n".join(f"  [{e.id}] {e.content[:MAX_EVIDENCE_CHARS]}" for e in cited) or "  (no evidence cited)"
         blocks.append(f"Claim {i}: {claim.text}\nEvidence:\n{ev_text}")
 
+    if rules:
+        blocks.insert(0, "Strategy rules the memo is graded against:\n" + "\n".join(f"- {r}" for r in rules))
     result = llm.structured(step="verifier", model=model, system=SYSTEM, user="\n\n".join(blocks),
                             schema=Verification, trace=trace)
     by_index = {v.index: v for v in result.verdicts}

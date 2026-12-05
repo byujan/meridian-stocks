@@ -17,7 +17,9 @@ def test_gather_builds_citable_evidence(monkeypatch):
             "news:0", "news:1", "filing:8-K-2026-05-20", "filing:10-K-2026-02-15"} <= ids
     assert g.filings["filing:8-K-2026-05-20"].endswith("/c.htm")
     pe = ev.get("fund:pe_ratio").content
-    assert pe.startswith("P/E ratio") and "10-K filed 2026-02-15" in pe
+    assert pe.startswith("P/E ratio") and "trailing-twelve-month" in pe and "2026-03-31" in pe
+    assert {"fund:revenue_ttm", "fund:revenue_q_yoy", "fund:history", "filing:10-K-2026-02-15:mdna:1"} <= ids
+    assert "segment" in ev.get("filing:10-K-2026-02-15:mdna:1").content
     assert max(e.date for e in ev.all() if e.date) <= AS_OF
 
 

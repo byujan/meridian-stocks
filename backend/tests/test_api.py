@@ -70,3 +70,52 @@ def test_portfolio_crud_and_run(client):
     events = sse_events(client.post("/api/portfolio/run", json={"strategy_id": "value", "as_of": AS_OF}).text)
     assert {e["ticker"] for e in events if e["type"] == "portfolio_row"} == {"TEST", "PEER"}
     assert events[-1]["type"] == "portfolio_summary"
+
+
+def test_research_run_can_be_reattached(client):
+    r = client.post("/api/research", json={"ticker": "TEST", "strategy_id": "value", "as_of": AS_OF})
+    run_id = r.headers["x-run-id"]
+    first = sse_events(r.text)
+    runs = client.get("/api/runs").json()
+    assert runs[0]["id"] == run_id and runs[0]["kind"] == "research" and runs[0]["status"] == "done"
+    assert runs[0]["event_count"] == len(first)
+    replay = sse_events(client.get(f"/api/runs/{run_id}/events").text)
+    assert replay == first
+    tail = sse_events(client.get(f"/api/runs/{run_id}/events", params={"after": len(first) - 1}).text)
+    assert tail == first[-1:]
+    assert client.get("/api/runs/missing/events").status_code == 404
+
+
+def test_portfolio_result_is_saved(client):
+    assert client.get("/api/portfolio/last").json() is None
+    client.put("/api/portfolio", json={"holdings": [{"ticker": "TEST"}]})
+    r = client.post("/api/portfolio/run", json={"strategy_id": "value", "as_of": AS_OF})
+    last = client.get("/api/portfolio/last").json()
+    assert last["run_id"] == r.headers["x-run-id"] and last["tickers"] == ["TEST"]
+    assert [row["ticker"] for row in last["rows"]] == ["TEST"] and last["summary"]["type"] == "portfolio_summary"
+    run_id = last["run_id"]
+    assert client.get(f"/api/portfolio/runs/{run_id}").json() == last
+    assert client.get("/api/portfolio/runs").json() == [{
+        "run_id": run_id, "created_at": last["created_at"], "strategy_id": "value", "tickers": ["TEST"],
+        "counts": {"Bullish": 1, "Neutral": 0, "Bearish": 0, "failed": 0}}]
+    memo_id = last["rows"][0]["memo_id"]
+    assert client.get("/api/memos").json()[0]["portfolio_run_id"] == run_id  # grouped with its review
+    assert client.get(f"/api/memos/{memo_id}").json()["portfolio_run_id"] == run_id
+    assert client.get("/api/portfolio/runs/missing").status_code == 404
+
+
+def test_runs_are_private_to_their_user(client):
+    run_id = client.post("/api/research", json={"ticker": "TEST", "strategy_id": "value", "as_of": AS_OF}).headers["x-run-id"]
+    client.post("/api/auth/logout")
+    client.post("/api/auth/register", json={"username": "other", "password": "correct-horse"})
+    assert client.get("/api/runs").json() == []
+    assert client.get(f"/api/runs/{run_id}/events").status_code == 404
+
+
+def test_fundamentals_endpoint_is_point_in_time(client):
+    body = client.get("/api/fundamentals/test", params={"as_of": AS_OF}).json()
+    f = body["fundamentals"]
+    assert f["ticker"] == "TEST" and f["metrics"]["revenue_ttm"] == 128.0
+    assert f["history"][0]["gross_margin"] == 0.45 and f["history"][0]["filed"] == "2026-02-15"
+    assert body["filings"] and max(x["filed"] for x in body["filings"]) <= AS_OF
+    assert client.get("/api/fundamentals/NOPE").status_code == 400

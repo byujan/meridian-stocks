@@ -19,7 +19,24 @@ Memo rules:
 - confidence (0-1) reflects how strong the evidence is and how much the analysts agree.
 - claims: 6-12 statements covering every factual statement in thesis, bull_case and bear_case. Each cites evidence
   IDs exactly as shown. Never cite an ID that does not appear in the evidence or tool results.
+
+How to write claims (a strict fact-checker reads each claim next to ONLY the evidence it cites):
+- One fact per claim, or a few facts from the same source. Split anything longer.
+- State figures exactly as the source gives them, with the period they cover (e.g. "trailing twelve months",
+  "quarter ending 2026-09-30"). Cite every source a number comes from.
+- Arithmetic is fine only on figures you cite (a ratio, a change between two cited values); show both inputs.
+- Keep interpretation, predictions and comparisons the sources don't make out of claims. Put judgment such as
+  "growth is accelerating" or "fairly valued versus peers" in thesis, bull_case or bear_case, backed by claims
+  that state the underlying numbers.
+- Strategy thresholds (e.g. "P/E below 20") come from the rules above; you may name them in a claim.
+- Filings listed as "not read" contain no text yet. To cite one, open it with read_filing and cite the
+  resulting ":text" ID. Never cite a filing you haven't read.
 - This is research, not personalized financial advice: never tell the reader to buy or sell."""
+
+
+def _unread(e: Evidence) -> bool:
+    """A filing listing whose text hasn't been fetched: there is nothing in it to support a claim."""
+    return e.kind == "filing" and "Text not read yet" in e.content
 
 
 @dataclass
@@ -40,7 +57,8 @@ def build_tools(ctx: LeadContext) -> list[ToolSpec]:
         url = ctx.filings.get(fid)
         if url is None:
             return f"Unknown filing_id '{fid}'. Available: {', '.join(ctx.filings) or 'none'}"
-        text = edgar.get_filing_text(url, args.get("section"))[:6000]
+        form = "8-K" if fid.startswith("filing:8-K") else None
+        text = edgar.get_filing_text(url, args.get("section"), form=form)[:6000]
         eid = ctx.evidence.add(Evidence(id=f"{fid}:text", kind="filing", title=f"Text of {fid}", content=text,
                                         date=ctx.evidence.get(fid).date if ctx.evidence.has(fid) else None, url=url))
         return f"[{eid}]\n{text}"
@@ -61,7 +79,7 @@ def build_tools(ctx: LeadContext) -> list[ToolSpec]:
 
     def peer_fundamentals(args: dict) -> str:
         f = edgar.get_fundamentals(args["peer_ticker"], ctx.as_of)
-        lines = [line for _, line in format_fundamentals(f)] if f.get("fiscal_year_end") else []
+        lines = [line for _, line, _ in format_fundamentals(f)] if f.get("fiscal_year_end") else []
         content = f"{f['company']} ({f['ticker']}):\n" + ("\n".join(lines) or "No annual data filed before as-of date.")
         eid = ctx.evidence.add(Evidence(id=f"peer:{f['ticker']}", kind="fundamental",
                                         title=f"Peer fundamentals: {f['ticker']}", content=content, date=f.get("filed")))
@@ -101,7 +119,8 @@ def run_lead(llm: LLM, ctx: LeadContext, *, model: str, trace: Trace, max_tool_c
         f"Strategy: {ctx.strategy['name']} — {ctx.strategy['description']}\nRules:\n{rules}",
         f"Data gaps: {'; '.join(ctx.gaps) or 'none'}",
         "Analyst reports:\n" + _render_reports(ctx.reports),
-        "Evidence you may cite:\n" + ctx.evidence.render(max_chars=400),
+        "Evidence you may cite:\n" + ctx.evidence.render(ids=[e.id for e in ctx.evidence.all() if not _unread(e)],
+                                                        max_chars=400),
         f"Filings you can open with read_filing: {', '.join(ctx.filings) or 'none'}",
     ])
     memo = llm.agent_loop(
@@ -110,8 +129,8 @@ def run_lead(llm: LLM, ctx: LeadContext, *, model: str, trace: Trace, max_tool_c
         user=user, tools=build_tools(ctx), final_schema=Memo, max_tool_calls=max_tool_calls,
         trace=trace, on_tool_call=on_tool_call,
     )
-    for claim in memo.claims:
-        claim.evidence_ids = [i for i in claim.evidence_ids if ctx.evidence.has(i)]
+    for claim in memo.claims:  # drop IDs that don't exist or are filings nobody opened
+        claim.evidence_ids = [i for i in claim.evidence_ids if ctx.evidence.has(i) and not _unread(ctx.evidence.get(i))]
     if ctx.gaps or any(r.insufficient_data for r in ctx.reports.values()):
         memo.confidence = min(memo.confidence, 0.5)
     return memo

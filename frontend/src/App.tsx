@@ -1,11 +1,12 @@
-import { lazy, Suspense, useEffect, useState } from "react";
+import { lazy, Suspense, useEffect } from "react";
 import { Link, Navigate, NavLink, Route, Routes, useLocation, useSearchParams } from "react-router-dom";
-import { Briefcase, FileSearch, LogOut, SlidersHorizontal } from "lucide-react";
-import { getJSON, type MemoSummary } from "./api";
+import { AlertTriangle, Briefcase, CheckCircle2, FileSearch, Loader2, LogOut, SlidersHorizontal } from "lucide-react";
 import { AuthProvider, useAuth } from "./auth";
 import Logo from "./components/Logo";
 import StanceBadge from "./components/StanceBadge";
-import { MEMOS_CHANGED } from "./hooks/useDocumentTitle";
+import StanceMix from "./components/StanceMix";
+import { tickerList, useRecent } from "./hooks/useRecent";
+import { clearRuns, dismissRun, stageLabel, syncRuns, useRuns, type RunState } from "./runs";
 
 const ResearchPage = lazy(() => import("./pages/ResearchPage"));
 const PortfolioPage = lazy(() => import("./pages/PortfolioPage"));
@@ -24,40 +25,86 @@ function formatDate(iso: string) {
 }
 
 function RecentMemos() {
-  const [memos, setMemos] = useState<MemoSummary[] | null>(null);
+  const items = useRecent();
   const [params] = useSearchParams();
   const { pathname } = useLocation();
-  const active = pathname === "/" ? params.get("memo") : null;
-
-  useEffect(() => {
-    const load = () => getJSON<MemoSummary[]>("/api/memos").then(setMemos).catch(() => setMemos([]));
-    load();
-    window.addEventListener(MEMOS_CHANGED, load);
-    return () => window.removeEventListener(MEMOS_CHANGED, load);
-  }, []);
+  const activeMemo = pathname === "/" ? params.get("memo") : null;
+  const activeReview = pathname === "/portfolio" ? params.get("run") : null;
 
   return (
     <div className="recent">
       <h2 className="rail-heading">Recent memos</h2>
-      {memos === null ? (
+      {items === null ? (
         <div className="recent-skeleton" aria-hidden="true"><span /><span /><span /></div>
-      ) : memos.length === 0 ? (
+      ) : items.length === 0 ? (
         <p className="rail-empty">Memos you run appear here.</p>
       ) : (
         <ul>
-          {memos.slice(0, 12).map((m) => (
-            <li key={m.id}>
-              <Link to={`/?memo=${m.id}`} className={m.id === active ? "recent-item active" : "recent-item"}>
+          {items.slice(0, 12).map((it) => it.kind === "memo" ? (
+            <li key={it.memo.id}>
+              <Link to={`/?memo=${it.memo.id}`} className={it.memo.id === activeMemo ? "recent-item active" : "recent-item"}>
                 <span className="recent-top">
-                  <strong>{m.ticker}</strong>
-                  <StanceBadge stance={m.stance} size="sm" />
+                  <strong>{it.memo.ticker}</strong>
+                  <StanceBadge stance={it.memo.stance} size="sm" />
                 </span>
-                <span className="recent-meta">{m.strategy_id} strategy, {formatDate(m.as_of)}</span>
+                <span className="recent-meta">{it.memo.strategy_id} strategy, {formatDate(it.memo.as_of)}</span>
+              </Link>
+            </li>
+          ) : (
+            <li key={it.runId}>
+              <Link to={`/portfolio?run=${it.runId}`} className={it.runId === activeReview ? "recent-item recent-review active" : "recent-item recent-review"}>
+                <span className="recent-top">
+                  <strong><Briefcase size={13} aria-hidden="true" /> Portfolio review</strong>
+                  <span className="recent-count">{it.tickers.length}</span>
+                </span>
+                <span className="recent-tickers">{tickerList(it.tickers)}</span>
+                <StanceMix counts={it.counts} />
+                <span className="recent-meta">{it.strategyId} strategy, {new Date(it.createdAt).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" })}</span>
               </Link>
             </li>
           ))}
         </ul>
       )}
+    </div>
+  );
+}
+
+function runLine(r: RunState): { to: string; title: string; detail: string } {
+  if (r.kind === "portfolio") {
+    const total = r.params.tickers?.length ?? 0;
+    const done = r.events.filter((e) => e.type === "portfolio_row").length;
+    return { to: "/portfolio", title: "Portfolio", detail: r.status === "running" ? `${done} of ${total} researched` : r.status === "done" ? "Results ready" : "Run failed" };
+  }
+  const memo = r.events.find((e) => e.type === "memo");
+  const last = [...r.events].reverse().find((e) => e.type === "step");
+  return {
+    to: memo ? `/?memo=${memo.memo_id}` : `/?run=${r.id}`,
+    title: r.params.ticker ?? "Research",
+    detail: r.status === "running" ? stageLabel(last?.type === "step" ? last.step : undefined) : memo ? "Memo ready" : "Run failed",
+  };
+}
+
+/** Runs keep going while you browse; this lists them on every page. */
+function RunsInRail() {
+  const runs = useRuns().filter((r) => r.status === "running" || r.kind === "research");
+  if (runs.length === 0) return null;
+  return (
+    <div className="rail-runs" aria-live="polite">
+      <h2 className="rail-heading">{runs.some((r) => r.status === "running") ? "Working on" : "Finished"}</h2>
+      <ul>
+        {runs.map((r) => {
+          const { to, title, detail } = runLine(r);
+          const Icon = r.status === "running" ? Loader2 : r.status === "done" ? CheckCircle2 : AlertTriangle;
+          return (
+            <li key={r.id}>
+              <Link to={to} className={`run-item is-${r.status}`} onClick={() => { if (r.status !== "running" && r.kind === "research") dismissRun(r.id); }}>
+                <Icon size={15} className={r.status === "running" ? "spin" : undefined} aria-hidden="true" />
+                <span><strong>{title}</strong><span className="run-detail">{detail}</span></span>
+              </Link>
+            </li>
+          );
+        })}
+      </ul>
     </div>
   );
 }
@@ -100,6 +147,7 @@ function Account() {
 
 function Shell() {
   const { pathname } = useLocation();
+  useEffect(() => { void syncRuns(); return clearRuns; }, []);
   return (
     <div className="shell">
       <a href="#main" className="skip-link">Skip to content</a>
@@ -113,6 +161,7 @@ function Shell() {
             </NavLink>
           ))}
         </nav>
+        <RunsInRail />
         <RecentMemos />
         <div className="rail-foot">
           <Account />

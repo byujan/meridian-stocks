@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 
 from ..data import edgar, news, prices
@@ -35,31 +36,79 @@ def _money(x):
     return f"${x:,.2f}"
 
 
+# metric -> (label, formatter, basis). The basis says which filing period the figure comes from.
 METRIC_LABELS = {
-    "revenue": ("Revenue", _money),
-    "revenue_growth_yoy": ("Revenue growth year over year", _pct),
-    "gross_margin": ("Gross margin", _pct),
-    "gross_margin_prior": ("Gross margin, prior fiscal year", _pct),
-    "operating_margin": ("Operating margin", _pct),
-    "net_income": ("Net income", _money),
-    "eps_diluted": ("Diluted EPS", _num),
-    "free_cash_flow": ("Free cash flow (operating cash flow minus capex)", _money),
-    "liabilities_to_equity": ("Total liabilities to shareholders' equity", _num),
-    "dividends_per_share": ("Dividends per share", _num),
-    "dividends_per_share_prior": ("Dividends per share, prior fiscal year", _num),
-    "pe_ratio": ("P/E ratio (last close / diluted EPS)", _num),
-    "dividend_yield": ("Dividend yield (dividends per share / last close)", _pct),
+    "revenue": ("Revenue", _money, "annual"),
+    "revenue_growth_yoy": ("Revenue growth year over year", _pct, "annual"),
+    "gross_margin": ("Gross margin", _pct, "annual"),
+    "gross_margin_prior": ("Gross margin, prior fiscal year", _pct, "annual"),
+    "operating_margin": ("Operating margin", _pct, "annual"),
+    "net_income": ("Net income", _money, "annual"),
+    "eps_diluted": ("Diluted EPS", _num, "annual"),
+    "free_cash_flow": ("Free cash flow (operating cash flow minus capex)", _money, "annual"),
+    "dividends_per_share": ("Dividends per share", _num, "annual"),
+    "dividends_per_share_prior": ("Dividends per share, prior fiscal year", _num, "annual"),
+    "revenue_cagr": ("Revenue compound annual growth", _pct, "history"),
+    "revenue_ttm": ("Revenue, trailing twelve months", _money, "ttm"),
+    "net_income_ttm": ("Net income, trailing twelve months", _money, "ttm"),
+    "eps_diluted_ttm": ("Diluted EPS, trailing twelve months", _num, "ttm"),
+    "operating_margin_ttm": ("Operating margin, trailing twelve months", _pct, "ttm"),
+    "free_cash_flow_ttm": ("Free cash flow, trailing twelve months", _money, "ttm"),
+    "revenue_q": ("Revenue, latest quarter", _money, "quarter"),
+    "revenue_q_yoy": ("Revenue growth, latest quarter vs the same quarter a year earlier", _pct, "quarter"),
+    "gross_margin_q": ("Gross margin, latest quarter", _pct, "quarter"),
+    "eps_diluted_q": ("Diluted EPS, latest quarter", _num, "quarter"),
+    "eps_q_yoy": ("Diluted EPS growth, latest quarter vs the same quarter a year earlier", _pct, "quarter"),
+    "liabilities_to_equity": ("Total liabilities to shareholders' equity", _num, "balance"),
+    "cash": ("Cash and cash equivalents", _money, "balance"),
+    "long_term_debt": ("Long-term debt", _money, "balance"),
+    "pe_ratio": ("P/E ratio", _num, "price"),
+    "dividend_yield": ("Dividend yield (dividends per share / last close)", _pct, "annual"),
 }
 
 
-def format_fundamentals(f: dict) -> list[tuple[str, str]]:
-    src = f"fiscal year ending {f['fiscal_year_end']}, 10-K filed {f['filed']}"
+def _basis(f: dict, basis: str) -> tuple[str, str | None]:
+    """(source description, date) for a metric's basis."""
+    annual = f"fiscal year ending {f['fiscal_year_end']}, 10-K filed {f['filed']}"
+    if basis == "ttm" and f.get("ttm_end"):
+        return f"12 months ending {f['ttm_end']}: last 10-K plus 10-Q year-to-date, filed through {f['ttm_filed']}", f["ttm_filed"]
+    if basis == "quarter" and f.get("quarter_end") and f.get("quarter_form") == "10-K":
+        return (f"fourth quarter ending {f['quarter_end']}, derived from the 10-K filed {f['quarter_filed']} "
+                f"(full year minus the first nine months)"), f["quarter_filed"]
+    if basis == "quarter" and f.get("quarter_end"):
+        return f"quarter ending {f['quarter_end']}, {f.get('quarter_form') or 'filing'} filed {f['quarter_filed']}", f["quarter_filed"]
+    if basis == "balance" and f.get("balance_end"):
+        return f"balance sheet at {f['balance_end']}, {f.get('balance_form') or 'filing'} filed {f['balance_filed']}", f["balance_filed"]
+    if basis == "history":
+        return f"{f['metrics'].get('revenue_cagr_years')} fiscal years through {f['fiscal_year_end']}, 10-K filings", f["filed"]
+    if basis == "price":
+        eps = "trailing-twelve-month" if f.get("pe_basis") == "ttm" else "latest fiscal year"
+        return f"last close / {eps} diluted EPS; {_basis(f, f.get('pe_basis') or 'annual')[0]}", f["filed"]
+    return annual, f["filed"]
+
+
+def format_fundamentals(f: dict) -> list[tuple[str, str, str | None]]:
+    """(metric key, evidence line, date) for each available metric."""
     lines = []
-    for key, (label, fmt) in METRIC_LABELS.items():
+    for key, (label, fmt, basis) in METRIC_LABELS.items():
         value = f["metrics"].get(key)
         if value is not None:
-            lines.append((key, f"{label}: {fmt(value)} ({src})"))
+            src, when = _basis(f, basis)
+            lines.append((key, f"{label}: {fmt(value)} ({src})", when))
     return lines
+
+
+def format_history(f: dict) -> str | None:
+    rows = [h for h in f.get("history", []) if h.get("revenue") is not None]
+    if len(rows) < 2:
+        return None
+    lines = [f"Fiscal year ending {h['fiscal_year_end']}: revenue {_money(h['revenue'])}, net income "
+             f"{_money(h['net_income'])}, operating margin {_pct(h['operating_margin'])}, diluted EPS "
+             f"{_num(h['eps_diluted'])}, free cash flow {_money(h['free_cash_flow'])}" for h in rows]
+    return "Annual results from 10-K filings, newest first. " + "; ".join(lines) + "."
+
+
+SECTION_TITLES = {"mdna": "Management's discussion and analysis", "risk": "Risk factors"}
 
 
 def _price_text(s: dict, label: str) -> str:
@@ -104,15 +153,21 @@ def gather(ticker: str, as_of: str, evidence: EvidenceStore) -> GatherResult:
     except Exception as exc:
         g.gaps.append(f"fundamentals ({type(exc).__name__})")
     if g.fundamentals and g.fundamentals.get("fiscal_year_end"):
-        m = g.fundamentals["metrics"]
+        f, m = g.fundamentals, g.fundamentals["metrics"]
         if g.price_summary:
             last = g.price_summary["last_close"]
-            eps, dps = m.get("eps_diluted"), m.get("dividends_per_share")
+            dps = m.get("dividends_per_share")
+            # Prefer trailing-twelve-month EPS, the convention for a quoted P/E, when 10-Qs are newer than the 10-K.
+            eps, f["pe_basis"] = (m["eps_diluted_ttm"], "ttm") if m.get("eps_diluted_ttm") and f.get("ttm_end") \
+                else (m.get("eps_diluted"), "annual")
             m["pe_ratio"] = last / eps if eps and eps > 0 else None
             m["dividend_yield"] = dps / last if dps else None
-        for key, line in format_fundamentals(g.fundamentals):
+        for key, line, when in format_fundamentals(f):
             evidence.add(Evidence(id=f"fund:{key}", kind="fundamental", title=line.split(":")[0],
-                                  content=line, date=g.fundamentals["filed"]))
+                                  content=line, date=when))
+        if hist := format_history(f):
+            evidence.add(Evidence(id="fund:history", kind="fundamental", title="Five-year annual results",
+                                  content=hist, date=f["filed"]))
 
     try:
         items = news.get_news(g.ticker, as_of)
@@ -125,13 +180,44 @@ def gather(ticker: str, as_of: str, evidence: EvidenceStore) -> GatherResult:
         g.gaps.append(f"news ({type(exc).__name__}: {exc})")
 
     try:
-        for f in edgar.list_filings(g.ticker, as_of):
+        listed = edgar.list_filings(g.ticker, as_of)
+        for f in listed:
             eid = evidence.add(Evidence(
                 id=f"filing:{f['form']}-{f['filed']}", kind="filing", title=f"Form {f['form']} filed {f['filed']}",
                 content=f"Form {f['form']} filed {f['filed']}. Text not read yet (lead analyst can open it).",
                 date=f["filed"], url=f["url"]))
             g.filings[eid] = f["url"]
     except Exception as exc:
+        listed = []
         g.gaps.append(f"filings ({type(exc).__name__})")
+    _add_filing_sections(g, listed, evidence)
 
+    return g
+
+
+def _add_filing_sections(g: GatherResult, listed: list[dict], evidence: EvidenceStore) -> None:
+    """Key passages from the MD&A and Risk Factors of the latest 10-K and the MD&A of the latest 10-Q:
+    what analysts read for management's own account of results and outlook."""
+    latest = {form: next((f for f in listed if f["form"] == form), None) for form in ("10-K", "10-Q")}
+    if latest["10-Q"] and latest["10-K"] and latest["10-Q"]["filed"] < latest["10-K"]["filed"]:
+        latest["10-Q"] = None  # the 10-K already covers that period
+    jobs = [(f, form, sec) for form, f in latest.items() if f for sec in (("mdna", "risk") if form == "10-K" else ("mdna",))]
+
+    def fetch(job):
+        f, form, sec = job
+        try:
+            return job, edgar.get_filing_section(f["url"], form, sec)
+        except Exception:
+            return job, None
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        results = list(pool.map(fetch, jobs))
+    for (f, form, sec), text in results:
+        base = f"filing:{form}-{f['filed']}"
+        if not text:  # unusual layouts; the lead analyst can still open the filing itself
+            continue
+        for i, passage in enumerate(edgar.key_passages(text, k=4 if sec == "mdna" else 3), 1):
+            evidence.add(Evidence(id=f"{base}:{sec}:{i}", kind="filing", url=f["url"], date=f["filed"],
+                                  title=f"{SECTION_TITLES[sec]}, {form} filed {f['filed']}, excerpt {i}",
+                                  content=passage))
     return g

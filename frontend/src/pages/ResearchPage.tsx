@@ -1,13 +1,16 @@
 import { FormEvent, useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { getJSON, streamEvents, type MemoRecord, type MemoSummary, type StepEvent, type Strategy } from "../api";
+import { getJSON, type MemoRecord, type StepEvent, type Strategy } from "../api";
 import ErrorAlert from "../components/ErrorAlert";
 import MemoView from "../components/MemoView";
 import PageHeader from "../components/PageHeader";
 import ResearchForm from "../components/ResearchForm";
 import RunProgress, { STAGES } from "../components/RunProgress";
 import StanceBadge from "../components/StanceBadge";
-import { MEMOS_CHANGED, notifyMemosChanged, useDocumentTitle } from "../hooks/useDocumentTitle";
+import { useDocumentTitle } from "../hooks/useDocumentTitle";
+import { tickerList, useRecent } from "../hooks/useRecent";
+import StanceMix from "../components/StanceMix";
+import { dismissRun, startRun, useRuns } from "../runs";
 
 const EXAMPLES = [
   { ticker: "AAPL", name: "Apple", strategy: "value", why: "Is a mega-cap ever cheap enough?" },
@@ -22,12 +25,19 @@ const shortDate = (iso: string) => new Date(`${iso}T00:00:00`).toLocaleDateStrin
 export default function ResearchPage() {
   const [params, setParams] = useSearchParams();
   const [strategies, setStrategies] = useState<Strategy[]>([]);
-  const [recent, setRecent] = useState<MemoSummary[] | null>(null);
+  const recent = useRecent();
   const [ticker, setTicker] = useState("");
   const [strategyId, setStrategyId] = useState(() => params.get("strategy") ?? "value");
   const [asOf, setAsOf] = useState("");
-  const [steps, setSteps] = useState<StepEvent[]>([]);
-  const [run, setRun] = useState<{ ticker: string; strategy: string } | null>(null);
+  const runs = useRuns();
+  // The run this page is showing. Runs live in a store outside the page, so leaving and coming back
+  // picks up where it was; with no memo open, show the latest research run that hasn't been opened yet.
+  const [watchId, setWatchId] = useState<string | null>(() =>
+    params.get("memo") ? null : params.get("run") ?? runs.find((r) => r.kind === "research")?.id ?? null);
+  const [pending, setPending] = useState<{ ticker: string; strategy: string } | null>(null);
+  const watched = runs.find((r) => r.id === watchId);
+  const steps = (watched?.events.filter((e) => e.type === "step") ?? []) as StepEvent[];
+  const run = watched ? { ticker: watched.params.ticker ?? "", strategy: watched.params.strategy_id } : pending;
   const [record, setRecord] = useState<MemoRecord | null>(null);
   const [loadingMemo, setLoadingMemo] = useState(false);
   const [error, setError] = useState("");
@@ -37,19 +47,29 @@ export default function ResearchPage() {
 
   useEffect(() => {
     getJSON<Strategy[]>("/api/strategies").then(setStrategies).catch((e) => setError(message(e)));
-    const load = () => getJSON<MemoSummary[]>("/api/memos").then(setRecent).catch(() => setRecent([]));
-    load();
-    window.addEventListener(MEMOS_CHANGED, load);
-    return () => window.removeEventListener(MEMOS_CHANGED, load);
   }, []);
 
+  // When the watched run ends: open its memo, or show why it failed.
   useEffect(() => {
+    if (!watched || watched.status === "running") return;
+    const memo = watched.events.find((e) => e.type === "memo");
+    const failed = watched.events.find((e) => e.type === "error");
+    if (memo) { setRecord(memo.record); setParams({ memo: memo.memo_id }, { replace: true }); }
+    else setError(failed?.message ?? watched.error ?? "The run stopped before a memo came back. Check that the backend is still running.");
+    dismissRun(watched.id);
+    setWatchId(null);
+  }, [watched?.status]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    const runId = params.get("run");
+    if (runId) { setWatchId(runId); setRecord(null); setParams({}, { replace: true }); return; }
     const id = params.get("memo");
     if (!id) { if (!run) setRecord(null); return; }
     if (id === record?.id) return;
+    setWatchId(null); // opening a memo stops showing the run; it keeps going in the sidebar
     setLoadingMemo(true); setError("");
     getJSON<MemoRecord>(`/api/memos/${id}`)
-      .then((r) => { setRecord(r); setSteps([]); window.scrollTo({ top: 0 }); })
+      .then((r) => { setRecord(r); window.scrollTo({ top: 0 }); })
       .catch((e) => setError(message(e)))
       .finally(() => setLoadingMemo(false));
   }, [params]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -60,22 +80,17 @@ export default function ResearchPage() {
     const s = preset?.strategy ?? strategyId;
     if (!t) { setError("Enter a ticker to research, such as AAPL."); return; }
     if (preset) { setTicker(t); setStrategyId(s); }
-    setRun({ ticker: t, strategy: s }); setSteps([]); setRecord(null); setError("");
+    setPending({ ticker: t, strategy: s }); setWatchId(null); setRecord(null); setError("");
     setParams({}, { replace: true });
     window.scrollTo({ top: 0, behavior: "smooth" });
-    let ended = false;
     try {
-      await streamEvents("/api/research", { ticker: t, strategy_id: s, as_of: asOf || null }, (ev) => {
-        if (ev.type === "step") setSteps((prev) => [...prev, ev]);
-        else if (ev.type === "memo") { ended = true; setRecord(ev.record); setParams({ memo: ev.memo_id }, { replace: true }); }
-        else if (ev.type === "error") { ended = true; setError(ev.message); }
-      });
-      if (!ended) setError("The run stopped before a memo came back. Check that the backend is still running.");
+      const id = await startRun("research", "/api/research", { ticker: t, strategy_id: s, as_of: asOf || null },
+        { ticker: t, strategy_id: s, as_of: asOf || null });
+      setWatchId(id);
     } catch (err) {
       setError(message(err));
     } finally {
-      setRun(null);
-      notifyMemosChanged();
+      setPending(null);
     }
   }
 
@@ -92,7 +107,7 @@ export default function ResearchPage() {
           {form("compact")}
         </PageHeader>
         <ErrorAlert error={error} />
-        {run && <RunProgress steps={steps} ticker={run.ticker} strategy={strategyName(run.strategy)} />}
+        {run && <RunProgress steps={steps} ticker={run.ticker} strategy={strategyName(run.strategy)} startedAt={watched?.startedAt} />}
         {!run && loadingMemo && <div className="ghost-memo" aria-label="Loading memo"><span className="g1" /><span className="g2" /><span className="g3" /><span className="g4" /><span className="g5" /></div>}
         {!run && record && <MemoView key={record.id} record={record} />}
       </div>
@@ -146,7 +161,20 @@ export default function ResearchPage() {
           <p className="home-empty">Your memos will appear here after your first run.</p>
         ) : (
           <div className="memo-grid">
-            {recent.slice(0, 6).map((m) => (
+            {recent.slice(0, 6).map((it) => {
+              if (it.kind === "review") return (
+                <Link key={it.runId} to={`/portfolio?run=${it.runId}`} className="memo-card review-card">
+                  <span className="memo-card-top"><strong>Portfolio review</strong><span className="tag">{it.tickers.length} holdings</span></span>
+                  <span className="memo-card-meta">{tickerList(it.tickers, 6)}</span>
+                  <StanceMix counts={it.counts} />
+                  <span className="memo-card-foot">
+                    <span>{strategyName(it.strategyId)} strategy</span>
+                    <span>{new Date(it.createdAt).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" })}</span>
+                  </span>
+                </Link>
+              );
+              const m = it.memo;
+              return (
               <Link key={m.id} to={`/?memo=${m.id}`} className="memo-card">
                 <span className="memo-card-top"><strong>{m.ticker}</strong><StanceBadge stance={m.stance} size="sm" /></span>
                 <span className="memo-card-meta">{strategyName(m.strategy_id)} strategy</span>
@@ -155,7 +183,8 @@ export default function ResearchPage() {
                   {m.faithfulness !== null && <span>{Math.round(m.faithfulness * 100)}% verified</span>}
                 </span>
               </Link>
-            ))}
+              );
+            })}
           </div>
         )}
       </section>

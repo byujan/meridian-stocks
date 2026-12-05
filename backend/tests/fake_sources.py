@@ -23,6 +23,10 @@ FACTS = {
                 _fy("2025-01-01", "2025-12-31", 120.0, "2026-02-15"),
                 _fy("2025-10-01", "2025-12-31", 35.0, "2026-02-15"),          # quarter inside a 10-K: ignored
                 _fy("2026-01-01", "2026-12-31", 999.0, "2027-02-15"),         # filed after AS_OF: must not leak
+                _fy("2023-01-01", "2023-12-31", 80.0, "2024-02-15"),
+                _fy("2026-01-01", "2026-03-31", 33.0, "2026-05-01", "10-Q"),  # Q1 2026
+                _fy("2025-01-01", "2025-03-31", 25.0, "2026-05-01", "10-Q"),  # Q1 2025, comparative in the same 10-Q
+                _fy("2026-01-01", "2026-06-30", 70.0, "2026-08-01", "10-Q"),  # filed after AS_OF: must not leak
             ]}},
             "GrossProfit": {"units": {"USD": [
                 _fy("2024-01-01", "2024-12-31", 40.0, "2025-02-15"),
@@ -30,7 +34,11 @@ FACTS = {
             ]}},
             "OperatingIncomeLoss": {"units": {"USD": [_fy("2025-01-01", "2025-12-31", 24.0, "2026-02-15")]}},
             "NetIncomeLoss": {"units": {"USD": [_fy("2025-01-01", "2025-12-31", 18.0, "2026-02-15")]}},
-            "EarningsPerShareDiluted": {"units": {"USD/shares": [_fy("2025-01-01", "2025-12-31", 2.0, "2026-02-15")]}},
+            "EarningsPerShareDiluted": {"units": {"USD/shares": [
+                _fy("2025-01-01", "2025-12-31", 2.0, "2026-02-15"),
+                _fy("2026-01-01", "2026-03-31", 0.6, "2026-05-01", "10-Q"),
+                _fy("2025-01-01", "2025-03-31", 0.4, "2026-05-01", "10-Q"),
+            ]}},
             "NetCashProvidedByUsedInOperatingActivities": {"units": {"USD": [
                 _fy("2025-01-01", "2025-12-31", 30.0, "2026-02-15")]}},
             "PaymentsToAcquirePropertyPlantAndEquipment": {"units": {"USD": [
@@ -45,6 +53,9 @@ FACTS = {
             ]}},
             "StockholdersEquity": {"units": {"USD": [
                 {"end": "2025-12-31", "val": 100.0, "form": "10-K", "filed": "2026-02-15"}]}},
+            "CashAndCashEquivalentsAtCarryingValue": {"units": {"USD": [
+                {"end": "2025-12-31", "val": 40.0, "form": "10-K", "filed": "2026-02-15"},
+                {"end": "2026-03-31", "val": 45.0, "form": "10-Q", "filed": "2026-05-01"}]}},
         }
     }
 }
@@ -60,7 +71,11 @@ SUBMISSIONS = {
     }
 }
 
-FILING_HTML = "<html><body><p>Cover page.</p><p>Item 1A. Risk Factors: supply chain risk.</p></body></html>"
+_MDNA = " ".join(f"Revenue increased {i}% driven by strong demand in segment {i}." for i in range(1, 40))
+FILING_HTML = ("<html><body><p>Cover page.</p><p>Item 1A. Risk Factors: supply chain risk.</p>"
+               "<p>Item 7. Management's Discussion and Analysis</p><p>Table of contents entry.</p><p>Item 7A. Quantitative and Qualitative Disclosures</p>"
+               f"<p>Item 7. Management\u2019s Discussion and Analysis of Financial Condition. {_MDNA}</p>"
+               "<p>Item 7A. Quantitative and Qualitative Disclosures About Market Risk.</p></body></html>")
 
 
 def _ts(y, m, d):

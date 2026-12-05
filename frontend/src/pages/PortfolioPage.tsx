@@ -1,11 +1,14 @@
 import { FormEvent, useEffect, useMemo, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { AlertTriangle, Check, Loader2 } from "lucide-react";
-import { getJSON, putJSON, streamEvents, type Holding, type PortfolioRow, type PortfolioSummaryEvent, type Strategy } from "../api";
+import { getJSON, putJSON, type Holding, type PortfolioResult, type PortfolioRow, type PortfolioRunSummary, type PortfolioSummaryEvent, type Strategy } from "../api";
+import StanceMix from "../components/StanceMix";
+import { tickerList } from "../hooks/useRecent";
 import ErrorAlert from "../components/ErrorAlert";
 import PageHeader from "../components/PageHeader";
 import StanceBadge from "../components/StanceBadge";
-import { notifyMemosChanged, useDocumentTitle } from "../hooks/useDocumentTitle";
+import { useDocumentTitle } from "../hooks/useDocumentTitle";
+import { stagesByTicker, startRun, useRuns } from "../runs";
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -23,32 +26,54 @@ function parseHoldings(text: string): Holding[] {
   return out;
 }
 
-const STAGE_LABEL: Record<string, string> = {
-  gather: "Gathering data", sentiment: "Scoring news", analysts: "Analyst reviews",
-  "analyst:news": "Analyst reviews", "analyst:fundamentals": "Analyst reviews", "analyst:strategy": "Analyst reviews",
-  lead: "Lead analyst", "lead:tool": "Lead analyst", verifier: "Fact check",
-};
 const STAGE_PCT: Record<string, number> = { "Gathering data": 15, "Scoring news": 30, "Analyst reviews": 55, "Lead analyst": 75, "Fact check": 92 };
+const when = (iso: string) => new Date(iso).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 
 export default function PortfolioPage() {
   useDocumentTitle("Portfolio");
   const [text, setText] = useState("");
   const [strategies, setStrategies] = useState<Strategy[]>([]);
   const [strategyId, setStrategyId] = useState("value");
-  const [runTickers, setRunTickers] = useState<string[]>([]);
-  const [rows, setRows] = useState<Record<string, PortfolioRow>>({});
-  const [progress, setProgress] = useState<Record<string, string>>({});
-  const [summary, setSummary] = useState<PortfolioSummaryEvent | null>(null);
+  const [params, setParams] = useSearchParams();
+  const runParam = params.get("run");
+  const [stored, setStored] = useState<PortfolioResult | null>(null);
+  const [history, setHistory] = useState<PortfolioRunSummary[]>([]);
   const [error, setError] = useState("");
   const [saved, setSaved] = useState(false);
-  const [running, setRunning] = useState(false);
+  const [starting, setStarting] = useState(false);
+  // A run in progress (or just finished) comes from the run store, so it survives leaving the page.
+  // Otherwise show the review named in the address, or the latest one saved on the server.
+  const latestLive = useRuns().find((r) => r.kind === "portfolio");
+  const running = starting || latestLive?.status === "running";
+  const live = latestLive && (!runParam || latestLive.id === runParam) ? latestLive : undefined;
 
+  const loadHistory = () => getJSON<PortfolioRunSummary[]>("/api/portfolio/runs").then(setHistory).catch(() => {});
   useEffect(() => {
     getJSON<{ holdings: Holding[] }>("/api/portfolio")
       .then((p) => setText(p.holdings.map((h) => (h.shares ? `${h.ticker} ${h.shares}` : h.ticker)).join("\n")))
       .catch((e) => setError(message(e)));
     getJSON<Strategy[]>("/api/strategies").then(setStrategies).catch((e) => setError(message(e)));
   }, []);
+  useEffect(() => {
+    loadHistory();
+    const path = runParam ? `/api/portfolio/runs/${runParam}` : "/api/portfolio/last";
+    getJSON<PortfolioResult | null>(path).then(setStored).catch((e) => { setStored(null); setError(message(e)); });
+  }, [runParam, latestLive?.status]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const shown = live ?? stored;
+  const shownId = live?.id ?? stored?.run_id;
+  const shownStrategy = live?.params.strategy_id ?? stored?.strategy_id;
+  useEffect(() => { if (shownStrategy) setStrategyId(shownStrategy); }, [shownId]); // eslint-disable-line react-hooks/exhaustive-deps
+  const runTickers = live ? live.params.tickers ?? [] : stored?.tickers ?? [];
+  const rows: Record<string, PortfolioRow> = Object.fromEntries(
+    (live ? live.events.filter((e): e is PortfolioRow => e.type === "portfolio_row") : stored?.rows ?? []).map((r) => [r.ticker, r]));
+  const progress = live ? stagesByTicker(live.events) : {};
+  const summary: PortfolioSummaryEvent | null = live
+    ? (live.events.find((e) => e.type === "portfolio_summary") as PortfolioSummaryEvent | undefined) ?? null
+    : stored?.summary ?? null;
+  const runError = live?.error ?? (live?.events.find((e) => e.type === "error" && !e.ticker) as { message: string } | undefined)?.message;
+  const shownRunning = live?.status === "running";
+  const liveDone = latestLive?.events.filter((e) => e.type === "portfolio_row").length ?? 0;
 
   const holdings = useMemo(() => parseHoldings(text), [text]);
 
@@ -61,21 +86,16 @@ export default function PortfolioPage() {
   async function run(e: FormEvent) {
     e.preventDefault();
     if (holdings.length === 0) { setError("Add at least one holding, one ticker per line."); return; }
-    setError(""); setRows({}); setProgress({}); setSummary(null); setRunning(true);
-    setRunTickers(holdings.map((h) => h.ticker));
+    setError(""); setStarting(true);
     try {
       await save();
-      await streamEvents("/api/portfolio/run", { strategy_id: strategyId }, (ev) => {
-        if (ev.type === "step" && ev.ticker) setProgress((p) => ({ ...p, [ev.ticker!]: STAGE_LABEL[ev.step] ?? p[ev.ticker!] ?? "Working" }));
-        else if (ev.type === "portfolio_row") setRows((r) => ({ ...r, [ev.ticker]: ev }));
-        else if (ev.type === "portfolio_summary") setSummary(ev);
-        else if (ev.type === "error") setError(ev.message);
-      });
+      const tickers = holdings.map((h) => h.ticker);
+      setParams({}, { replace: true });
+      await startRun("portfolio", "/api/portfolio/run", { strategy_id: strategyId }, { tickers, strategy_id: strategyId, as_of: null });
     } catch (err) {
       setError(message(err));
     } finally {
-      setRunning(false);
-      notifyMemosChanged();
+      setStarting(false);
     }
   }
 
@@ -87,10 +107,11 @@ export default function PortfolioPage() {
   return (
     <div className="page page-wide">
       <PageHeader title="Portfolio" subtitle="Research every holding under one strategy and see which ones need a closer look." />
-      <ErrorAlert error={error} />
+      <ErrorAlert error={error || runError || ""} />
 
       <div className="split">
-        <form className="panel-card split-side" onSubmit={run}>
+        <div className="split-side side-stack">
+        <form className="panel-card side-form" onSubmit={run}>
           <h2 className="card-title">Holdings</h2>
           <label className="field field-block">
             <span className="visually-hidden">Holdings</span>
@@ -106,7 +127,7 @@ export default function PortfolioPage() {
           </label>
           <div className="stack-actions">
             <button type="submit" className="btn btn-primary btn-block" disabled={running}>
-              {running ? <><Loader2 size={16} className="spin" aria-hidden="true" /> Researching {done} of {runTickers.length}</> : holdings.length ? `Research ${holdings.length} holding${holdings.length === 1 ? "" : "s"}` : "Research holdings"}
+              {running ? <><Loader2 size={16} className="spin" aria-hidden="true" /> Researching {liveDone} of {latestLive?.params.tickers?.length ?? holdings.length}</> : holdings.length ? `Research ${holdings.length} holding${holdings.length === 1 ? "" : "s"}` : "Research holdings"}
             </button>
             <button type="button" className="btn btn-ghost btn-block" disabled={running}
               onClick={() => save().catch((e) => setError(message(e)))}>
@@ -114,6 +135,24 @@ export default function PortfolioPage() {
             </button>
           </div>
         </form>
+        {history.length > 0 && (
+          <section className="panel-card past-reviews" aria-labelledby="past-reviews">
+            <h2 className="card-title" id="past-reviews">Past reviews</h2>
+            <ul>
+              {history.map((h) => (
+                <li key={h.run_id}>
+                  <Link to={`/portfolio?run=${h.run_id}`} className={h.run_id === shownId ? "past-review is-current" : "past-review"}
+                    aria-current={h.run_id === shownId ? "true" : undefined}>
+                    <span className="past-top"><strong>{when(h.created_at)}</strong><span>{strategies.find((x) => x.id === h.strategy_id)?.name ?? h.strategy_id}</span></span>
+                    <span className="past-tickers">{tickerList(h.tickers, 5)}</span>
+                    <StanceMix counts={h.counts} />
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+        </div>
 
         <div className="split-main">
           <dl className="kpis">
@@ -123,6 +162,13 @@ export default function PortfolioPage() {
             <div className="kpi-bear"><dt>Bearish</dt><dd>{done ? count("Bearish") : "–"}</dd></div>
           </dl>
 
+          {!shownRunning && shown && runTickers.length > 0 && (
+            <p className="run-stamp">
+              {live ? "Results from this review" : `Review from ${when(stored!.created_at)}`} under
+              the {strategies.find((x) => x.id === shownStrategy)?.name ?? shownStrategy} strategy.
+              Open a holding to read its memo.
+            </p>
+          )}
           {summary && (
             <section className="summary reveal">
               <h2 className="card-title">What stands out</h2>
@@ -159,7 +205,7 @@ export default function PortfolioPage() {
                         <td>
                           {r?.error ? <span className="cell-error">{r.error}</span>
                             : r?.thesis ? <span className="cell-thesis">{r.thesis}</span>
-                            : running ? (
+                            : shownRunning ? (
                               <span className="row-progress">
                                 <span className="row-progress-label">{stage ?? "Queued"}</span>
                                 <span className="row-progress-bar"><span style={{ width: `${stage ? STAGE_PCT[stage] ?? 10 : 4}%` }} /></span>

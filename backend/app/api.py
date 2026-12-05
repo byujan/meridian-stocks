@@ -9,7 +9,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from starlette.concurrency import iterate_in_threadpool
 
-from . import auth, store, strategies
+from . import auth, jobs, store, strategies
 from .auth import current_user
 from .config import get_settings
 from .chat import ChatRequest, chat_stream
@@ -29,13 +29,18 @@ def get_llm() -> LLM:
         raise HTTPException(500, str(exc)) from exc
 
 
-def _sse(events: Iterator[dict]) -> StreamingResponse:
+def _sse(events: Iterator[dict | None], headers: dict | None = None) -> StreamingResponse:
     async def stream():
         async for ev in iterate_in_threadpool(events):
-            yield f"data: {json.dumps(ev)}\n\n"
+            yield ": ping\n\n" if ev is None else f"data: {json.dumps(ev)}\n\n"
 
     return StreamingResponse(stream(), media_type="text/event-stream",
-                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no", **(headers or {})})
+
+
+def _follow(run: jobs.Run, after: int = 0) -> StreamingResponse:
+    """Stream a background run. Closing the stream leaves the run going; reattach with /api/runs/{id}/events."""
+    return _sse(jobs.follow(run, after), {"X-Run-Id": run.id})
 
 
 def _check_ticker(ticker: str) -> str:
@@ -154,7 +159,10 @@ def update_strategy(sid: str, body: StrategyUpdate, user: User = Depends(current
 def research(req: ResearchRequest, user: User = Depends(current_user), llm: LLM = Depends(get_llm)):
     as_of = _check_run_args(req.strategy_id, req.as_of)
     ticker = _check_ticker(req.ticker)
-    return _sse(run_research(ticker, req.strategy_id, as_of, llm=llm, user_id=user["id"]))
+    params = {"ticker": ticker, "strategy_id": req.strategy_id, "as_of": as_of}
+    run = jobs.start(user["id"], "research", params,
+                     run_research(ticker, req.strategy_id, as_of, llm=llm, user_id=user["id"]))
+    return _follow(run)
 
 
 @app.get("/api/memos")
@@ -188,6 +196,17 @@ def get_prices(ticker: str, as_of: date | None = None, user: User = Depends(curr
         raise HTTPException(404, str(exc)) from exc
 
 
+@app.get("/api/fundamentals/{ticker}")
+def get_fundamentals(ticker: str, as_of: date | None = None, user: User = Depends(current_user)):
+    """SEC figures and recent filings as they stood on as_of (a memo's date), for the memo's Financials tab."""
+    t, day = _check_ticker(ticker), (as_of or date.today()).isoformat()
+    try:
+        return {"fundamentals": edgar.get_fundamentals(t, day),
+                "filings": edgar.list_filings(t, day, forms=("10-K", "10-Q", "8-K"), limit=12)}
+    except httpx.HTTPError as exc:
+        raise HTTPException(502, f"SEC data unavailable: {exc}") from exc
+
+
 @app.get("/api/portfolio")
 def get_portfolio(user: User = Depends(current_user)):
     return {"holdings": store.get_holdings(user["id"])}
@@ -213,4 +232,51 @@ def portfolio_run(req: PortfolioRunRequest, user: User = Depends(current_user), 
     tickers = [h["ticker"] for h in store.get_holdings(user["id"])]
     if not tickers:
         raise HTTPException(400, "Portfolio is empty. Add holdings first.")
-    return _sse(run_portfolio(tickers, req.strategy_id, as_of, llm=llm, user_id=user["id"]))
+    if jobs.active(user["id"], "portfolio"):
+        raise HTTPException(409, "A portfolio run is already in progress.")
+    params = {"tickers": tickers, "strategy_id": req.strategy_id, "as_of": as_of}
+    run_id = jobs.new_id()  # the memos it writes are tagged with this id, so they stay grouped as one review
+    run = jobs.start(user["id"], "portfolio", params,
+                     run_portfolio(tickers, req.strategy_id, as_of, llm=llm, user_id=user["id"], run_id=run_id),
+                     on_finish=lambda r: store.save_portfolio_run(r.id, r.user_id, _portfolio_result(r)), run_id=run_id)
+    return _follow(run)
+
+
+def _portfolio_result(run: jobs.Run) -> dict:
+    rows = {e["ticker"]: e for e in run.events if e.get("type") == "portfolio_row"}
+    summary = next((e for e in reversed(run.events) if e.get("type") == "portfolio_summary"), None)
+    return {"run_id": run.id, **run.params, "created_at": run.created_at,
+            "rows": [rows[t] for t in run.params["tickers"] if t in rows], "summary": summary}
+
+
+@app.get("/api/portfolio/last")
+def last_portfolio(user: User = Depends(current_user)):
+    """The most recent finished portfolio run, so results survive leaving the page."""
+    return store.last_portfolio_run(user["id"])
+
+
+@app.get("/api/portfolio/runs")
+def portfolio_runs(user: User = Depends(current_user)):
+    return store.list_portfolio_runs(user["id"])
+
+
+@app.get("/api/portfolio/runs/{run_id}")
+def portfolio_run_result(run_id: str, user: User = Depends(current_user)):
+    res = store.get_portfolio_run(run_id, user["id"])
+    if res is None:
+        raise HTTPException(404, "Portfolio review not found")
+    return res
+
+
+# --- background runs --------------------------------------------------------
+@app.get("/api/runs")
+def list_runs(user: User = Depends(current_user)):
+    return [r.summary() for r in jobs.list_for(user["id"])]
+
+
+@app.get("/api/runs/{run_id}/events")
+def run_events(run_id: str, after: int = 0, user: User = Depends(current_user)):
+    run = jobs.get(run_id, user["id"])
+    if run is None:
+        raise HTTPException(404, "Run not found. It may have finished over an hour ago or the backend restarted.")
+    return _follow(run, after)

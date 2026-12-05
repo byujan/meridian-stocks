@@ -18,10 +18,10 @@ function elapsedLabel(s: number) {
   return m ? `${m}m ${String(s % 60).padStart(2, "0")}s` : `${s}s`;
 }
 
-export default function RunProgress({ steps, ticker, strategy }: { steps: StepEvent[]; ticker: string; strategy: string }) {
-  const [elapsed, setElapsed] = useState(0);
+export default function RunProgress({ steps, ticker, strategy, startedAt }: { steps: StepEvent[]; ticker: string; strategy: string; startedAt?: number }) {
+  const [elapsed, setElapsed] = useState(() => (startedAt ? Math.max(0, Math.round((Date.now() - startedAt) / 1000)) : 0));
   useEffect(() => {
-    const start = Date.now();
+    const start = startedAt ?? Date.now();
     const id = window.setInterval(() => setElapsed(Math.round((Date.now() - start) / 1000)), 1000);
     return () => window.clearInterval(id);
   }, []);
